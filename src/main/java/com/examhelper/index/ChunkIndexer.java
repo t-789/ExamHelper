@@ -72,7 +72,8 @@ public class ChunkIndexer {
             if (useLlm) {
                 try {
                     LlmClient.LlmResult result = llm.chat("course:" + courseId, "Indexer",
-                            null, "flash", SYSTEM, buildUser(batch), true, 1600);
+                            null, "flash", SYSTEM, buildUser(batch), true,
+                            props.index().maxOutputTokens());
                     promptTokens += result.promptTokens();
                     completionTokens += result.completionTokens();
                     indexed += applyLlm(batch, result.content());

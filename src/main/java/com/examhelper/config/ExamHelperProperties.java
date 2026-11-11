@@ -26,7 +26,7 @@ public record ExamHelperProperties(
     ) {
     }
 
-    public record Index(int batchSize, int concurrency, String llmEnabled) {
+    public record Index(int batchSize, int concurrency, String llmEnabled, int maxOutputTokens) {
     }
 
     public record Plan(int defaultBudget, String defaultDepth, int maxChapters) {

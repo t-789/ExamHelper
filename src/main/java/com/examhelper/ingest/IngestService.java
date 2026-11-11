@@ -276,7 +276,8 @@ public class IngestService {
     // ---------------- ZIP ----------------
 
     private void unzip(Path zipFile, Path out) throws Exception {
-        Files.createDirectories(out);
+        Path base = out.toAbsolutePath().normalize();
+        Files.createDirectories(base);
         long totalBytes = 0;
         int entries = 0;
         try (ZipInputStream zin = new ZipInputStream(Files.newInputStream(zipFile))) {
@@ -292,8 +293,8 @@ public class IngestService {
                 if (name.startsWith("__MACOSX/") || name.contains("/.") || name.startsWith(".")) {
                     continue;
                 }
-                Path target = out.resolve(name).normalize();
-                if (!target.startsWith(out)) {
+                Path target = base.resolve(name).normalize();
+                if (!target.startsWith(base)) {
                     throw new IllegalStateException("压缩包包含非法路径: " + name);
                 }
                 Files.createDirectories(target.getParent());

@@ -73,7 +73,7 @@ class GuideCitationTest {
     private ExamHelperProperties props() {
         return new ExamHelperProperties(dir.toString(), "",
                 new ExamHelperProperties.Llm("", "", "flash", "pro", 180, "true", 3),
-                new ExamHelperProperties.Index(20, 3, "auto"),
+                new ExamHelperProperties.Index(20, 3, "auto", 6144),
                 new ExamHelperProperties.Plan(4000, "standard", 30),
                 new ExamHelperProperties.Retrieve(8),
                 new ExamHelperProperties.Write(3000, 12000),

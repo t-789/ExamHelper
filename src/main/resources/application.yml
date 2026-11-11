@@ -31,6 +31,8 @@ examhelper:
     concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
     # auto：有 Key 时调用 flash，无 Key 时规则摘要
     llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
+    # 推理 token 也计入 max_tokens，过小会导致 content 为空
+    max-output-tokens: ${EXAMHELPER_INDEX_MAX_OUTPUT:6144}
   plan:
     default-budget: ${EXAMHELPER_PLAN_BUDGET:4000}
     default-depth: ${EXAMHELPER_PLAN_DEPTH:standard}
@@ -38,7 +40,7 @@ examhelper:
   retrieve:
     max-chunks-per-chapter: ${EXAMHELPER_RETRIEVE_MAX_CHUNKS:8}
   write:
-    max-output-tokens: ${EXAMHELPER_WRITE_MAX_OUTPUT:3000}
+    max-output-tokens: ${EXAMHELPER_WRITE_MAX_OUTPUT:8192}
     max-input-chars: ${EXAMHELPER_WRITE_MAX_INPUT_CHARS:12000}
   review:
     llm-enabled: ${EXAMHELPER_REVIEW_LLM:false}
