@@ -1,0 +1,417 @@
+package com.examhelper.agent;
+
+import com.examhelper.agent.GenerateService.PlanChapter;
+import com.examhelper.model.Models.ChunkRow;
+import com.examhelper.retrieve.CitationMap;
+import com.examhelper.model.Models.Course;
+import com.examhelper.model.Models.DocumentRow;
+import com.examhelper.model.Models.SectionRow;
+import com.examhelper.model.Models.TaskRow;
+import com.examhelper.store.Db;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Component;
+
+/**
+ * Assembler：把各章内容拼成一份自包含 HTML 复习指南。
+ * 负责把 Writer 输出的 [S1] 引用转成可点击的出处锚点，并生成出处索引与资料说明。
+ */
+@Component
+public class GuideAssembler {
+
+    private static final Pattern CITATION = Pattern.compile("\\[S(\\d+)]");
+
+    private final Db db;
+
+    public GuideAssembler(Db db) {
+        this.db = db;
+    }
+
+    public String assemble(Course course, TaskRow task, List<SectionRow> sections,
+                           Map<String, DocumentRow> docs, List<PlanChapter> plan) {
+        Map<String, PlanChapter> planByChapter = new LinkedHashMap<>();
+        for (PlanChapter pc : plan) {
+            planByChapter.put(pc.chapter(), pc);
+        }
+        Map<String, ChunkRow> cited = new LinkedHashMap<>();
+        StringBuilder body = new StringBuilder();
+        StringBuilder toc = new StringBuilder();
+
+        int index = 0;
+        for (SectionRow section : sections) {
+            PlanChapter pc = planByChapter.get(section.chapter());
+            CitationMap citations = pc == null
+                    ? CitationMap.ofMap(Map.of()) : CitationMap.ofMap(pc.citations());
+            String html = renderCitations(section.html(), citations, docs, cited);
+            toc.append("<li><a href=\"#sec-").append(index).append("\">")
+                    .append(esc(section.chapter())).append("</a></li>");
+            body.append("<section class=\"section\" id=\"sec-").append(index).append("\">");
+            body.append(html);
+            body.append("</section>\n");
+            index++;
+        }
+
+        String sourceIndex = buildSourceIndex(cited, docs);
+        String materialNotes = buildMaterialNotes(docs);
+        int fileCount = (int) docs.values().stream()
+                .filter(d -> "OK".equals(d.status())).count();
+
+        String page = PAGE
+                .replace("{{TITLE}}", esc(course.name() + " · 期末复习指南"))
+                .replace("{{COURSE}}", esc(course.name()))
+                .replace("{{REQUEST}}", esc(task.request() == null ? "" : task.request()))
+                .replace("{{META}}", "覆盖 " + sections.size() + " 章 · " + fileCount
+                        + " 份资料 · " + cited.size() + " 处原文出处")
+                .replace("{{TOC}}", toc.toString())
+                .replace("{{BODY}}", body.toString())
+                .replace("{{SOURCES}}", sourceIndex)
+                .replace("{{MATERIAL_NOTES}}", materialNotes);
+        return page;
+    }
+
+    /** 槽位由 CitationMap 显式解析，重排/丢块/重试都不会错位；未映射显示"来源缺失"。 */
+    private String renderCitations(String html, CitationMap citations,
+                                   Map<String, DocumentRow> docs, Map<String, ChunkRow> cited) {
+        Matcher m = CITATION.matcher(html == null ? "" : html);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String slot = "S" + m.group(1);
+            String chunkId = citations.chunkId(slot);
+            ChunkRow chunk = chunkId == null ? null : db.getChunk(chunkId);
+            if (chunk == null) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(
+                        "<span class=\"missing-src\">来源缺失</span>"));
+                continue;
+            }
+            DocumentRow doc = docs.get(chunk.documentId());
+            cited.putIfAbsent(chunk.id(), chunk);
+            String label = "《" + shortName(doc) + "》第 " + loc(chunk) + " " + unit(chunk);
+            String anchor = "<a class=\"src\" href=\"#src-" + chunk.id() + "\">" + esc(label) + "</a>";
+            m.appendReplacement(sb, Matcher.quoteReplacement(anchor));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private String buildSourceIndex(Map<String, ChunkRow> cited, Map<String, DocumentRow> docs) {
+        if (cited.isEmpty()) {
+            return "<p class=\"muted\">本章程未产生可索引的出处。</p>";
+        }
+        List<ChunkRow> sorted = new ArrayList<>(cited.values());
+        sorted.sort(Comparator.comparing((ChunkRow c) -> {
+            DocumentRow d = docs.get(c.documentId());
+            return d == null ? "" : d.relPath();
+        }).thenComparingInt(ChunkRow::locStart));
+        StringBuilder sb = new StringBuilder();
+        sb.append("<table class=\"source-table\"><thead><tr>")
+                .append("<th>出处</th><th>位置</th><th>内容摘要</th></tr></thead><tbody>");
+        for (ChunkRow c : sorted) {
+            DocumentRow d = docs.get(c.documentId());
+            sb.append("<tr id=\"src-").append(c.id()).append("\"><td>")
+                    .append(esc(d == null ? "未知文件" : d.relPath())).append("</td><td>")
+                    .append(loc(c)).append(" ").append(unit(c)).append("</td><td>")
+                    .append("<details><summary>").append(esc(trim(c.summary(), 60)))
+                    .append("</summary><pre>").append(esc(c.text()))
+                    .append("</pre></details></td></tr>");
+        }
+        sb.append("</tbody></table>");
+        return sb.toString();
+    }
+
+    private String buildMaterialNotes(Map<String, DocumentRow> docs) {
+        List<DocumentRow> skipped = new ArrayList<>();
+        List<DocumentRow> lowText = new ArrayList<>();
+        for (DocumentRow d : docs.values()) {
+            if ("SKIPPED".equals(d.status())) {
+                skipped.add(d);
+            } else if ("LOW_TEXT".equals(d.status()) || "ERROR".equals(d.status())) {
+                lowText.add(d);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (skipped.isEmpty() && lowText.isEmpty()) {
+            return "<p class=\"muted\">全部资料均成功解析。</p>";
+        }
+        if (!lowText.isEmpty()) {
+            sb.append("<h3>未能完整解析的资料</h3><ul>");
+            lowText.stream().limit(30).forEach(d -> sb.append("<li>")
+                    .append(esc(d.relPath())).append("：").append(esc(d.skipReason())).append("</li>"));
+            sb.append("</ul>");
+        }
+        if (!skipped.isEmpty()) {
+            Map<String, Integer> byReason = new LinkedHashMap<>();
+            for (DocumentRow d : skipped) {
+                String reason = d.skipReason() == null ? "未说明" : d.skipReason();
+                byReason.merge(reason, 1, Integer::sum);
+            }
+            sb.append("<h3>已跳过的文件（").append(skipped.size()).append(" 个）</h3><ul>");
+            byReason.forEach((reason, count) -> sb.append("<li>")
+                    .append(esc(reason)).append("：").append(count).append(" 个</li>"));
+            sb.append("</ul>");
+        }
+        return sb.toString();
+    }
+
+    private static String shortName(DocumentRow doc) {
+        if (doc == null) {
+            return "未知文件";
+        }
+        String path = doc.relPath();
+        int i = path.lastIndexOf('/');
+        return i >= 0 ? path.substring(i + 1) : path;
+    }
+
+    private static String loc(ChunkRow c) {
+        if (c.locStart() == c.locEnd()) {
+            return String.valueOf(c.locStart());
+        }
+        return c.locStart() + "-" + c.locEnd();
+    }
+
+    private static String unit(ChunkRow c) {
+        return com.examhelper.write.PromptBuilder.locUnit(c.locKind());
+    }
+
+    private static String trim(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() > max ? s.substring(0, max) + "…" : s;
+    }
+
+    private static String esc(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+
+    private static final String PAGE = """
+            <!doctype html>
+            <html lang="zh-CN">
+            <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>{{TITLE}}</title>
+            <style>
+            :root {
+              color-scheme: light;
+              --bg: #f6f7f5;
+              --paper: #ffffff;
+              --text: #1f2933;
+              --muted: #5d6673;
+              --line: #dfe3e8;
+              --accent: #0f766e;
+              --warn: #b45309;
+            }
+            * { box-sizing: border-box; }
+            body {
+              margin: 0;
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC",
+                "PingFang SC", "Microsoft YaHei", sans-serif;
+              background: var(--bg);
+              color: var(--text);
+              line-height: 1.7;
+            }
+            a { color: var(--accent); }
+            header.top {
+              background: var(--paper);
+              border-bottom: 1px solid var(--line);
+              padding: 22px 24px 14px;
+            }
+            header.top .wrap { max-width: 1180px; margin: 0 auto; }
+            header.top h1 { margin: 0 0 6px; font-size: 1.6rem; letter-spacing: .01em; }
+            header.top .meta { margin: 0 0 4px; color: var(--muted); font-size: .95rem; }
+            header.top .scope { margin: 0 0 14px; color: var(--muted); font-size: .88rem; }
+            .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+            #q {
+              flex: 1 1 220px; max-width: 360px; padding: 8px 12px;
+              border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff;
+            }
+            .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+            .filters button {
+              border: 1px solid var(--line); background: #fff; color: var(--text);
+              border-radius: 999px; padding: 5px 12px; font: inherit; font-size: .88rem;
+              cursor: pointer;
+            }
+            .filters button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+            .layout { max-width: 1180px; margin: 0 auto; padding: 24px; display: grid;
+              grid-template-columns: 236px minmax(0, 1fr); gap: 28px; align-items: start; }
+            nav.toc {
+              position: sticky; top: 16px; background: var(--paper);
+              border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+              max-height: calc(100vh - 40px); overflow: auto;
+            }
+            nav.toc h2 { font-size: .85rem; letter-spacing: .08em; color: var(--muted);
+              margin: 0 0 8px; text-transform: uppercase; }
+            nav.toc ol { list-style: none; margin: 0; padding: 0; font-size: .92rem; }
+            nav.toc li { margin: 4px 0; }
+            nav.toc a { text-decoration: none; }
+            nav.toc a:hover { text-decoration: underline; }
+            nav.toc .sub { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+            main { min-width: 0; }
+            .section {
+              background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
+              padding: 22px 26px; margin-bottom: 24px;
+            }
+            .section h2 { margin: 0 0 4px; font-size: 1.35rem; }
+            .chapter-lead { color: var(--muted); font-size: .9rem; margin: 0 0 14px; }
+            .topic { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+            .topic:first-of-type { border-top: 0; }
+            .topic h3 { margin: 0 0 6px; font-size: 1.05rem; }
+            .topic ul { margin: 6px 0 8px; padding-left: 20px; }
+            .topic li { margin: 3px 0; }
+            .note { color: var(--muted); font-size: .92rem; }
+            .badge {
+              display: inline-block; padding: 2px 9px; border-radius: 999px;
+              font-size: .82rem; white-space: nowrap; background: #eef1f4; color: #334155;
+            }
+            .badge.must { background: #fde8e8; color: #b91c1c; }
+            .badge.often { background: #fef3e2; color: #b45309; }
+            .badge.know { background: #eef1f4; color: #475569; }
+            .badge.lookup { background: #e8f1fd; color: #1d4ed8; }
+            a.src {
+              display: inline-block; font-size: .82rem; color: var(--muted);
+              background: #f1f4f2; border: 1px solid var(--line); border-radius: 6px;
+              padding: 0 6px; margin-left: 4px; text-decoration: none;
+            }
+            a.src:hover { color: var(--accent); border-color: var(--accent); }
+            .missing-src {
+              display: inline-block; padding: 0 6px; border-radius: 6px;
+              background: #fde8e8; color: #b91c1c; font-size: .8rem;
+            }
+            .source-line { margin: 6px 0 0; }
+            .source-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+            .source-table th, .source-table td {
+              border: 1px solid var(--line); padding: 8px 10px; vertical-align: top; text-align: left;
+            }
+            .source-table th { background: #f3f5f7; font-weight: 600; }
+            .source-table pre {
+              white-space: pre-wrap; word-break: break-word; margin: 6px 0 0;
+              font-family: inherit; font-size: .88rem; color: var(--muted);
+            }
+            details summary { cursor: pointer; color: var(--muted); }
+            .table-wrap { overflow-x: auto; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid var(--line); padding: 8px 10px; vertical-align: top; }
+            .muted { color: var(--muted); }
+            footer.notes { max-width: 1180px; margin: 0 auto 40px; padding: 0 24px; }
+            footer.notes .box {
+              background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
+              padding: 18px 22px; color: var(--muted); font-size: .9rem;
+            }
+            footer.notes h2 { color: var(--text); font-size: 1.1rem; margin: 0 0 8px; }
+            footer.notes h3 { color: var(--text); font-size: .95rem; margin: 12px 0 4px; }
+            #backtop {
+              position: fixed; right: 18px; bottom: 18px; background: var(--accent);
+              color: #fff; border-radius: 999px; padding: 8px 14px; text-decoration: none;
+              font-size: .85rem; box-shadow: 0 2px 8px rgba(0,0,0,.18);
+            }
+            .hidden { display: none !important; }
+            @media (max-width: 860px) {
+              .layout { grid-template-columns: 1fr; padding: 16px; }
+              nav.toc { position: static; max-height: none; }
+              .section { padding: 18px; }
+              header.top { padding: 16px; }
+            }
+            @media print {
+              body { background: #fff; }
+              header.top, nav.toc, #backtop, .tools { display: none; }
+              .layout { display: block; max-width: none; padding: 0; }
+              .section { border: 0; border-radius: 0; padding: 0 0 14px; break-inside: avoid; }
+              a.src { border: 0; background: none; padding: 0; }
+            }
+            </style>
+            </head>
+            <body>
+            <header class="top">
+              <div class="wrap">
+                <h1>{{COURSE}} · 期末复习指南</h1>
+                <p class="meta">{{REQUEST}}</p>
+                <p class="scope">{{META}}</p>
+                <div class="tools">
+                  <input id="q" type="search" placeholder="搜索知识点、关键词…" aria-label="搜索">
+                  <div class="filters" role="group" aria-label="优先级筛选">
+                    <button data-priority="all" class="active">全部</button>
+                    <button data-priority="必会">必会</button>
+                    <button data-priority="常考">常考</button>
+                    <button data-priority="了解">了解</button>
+                    <button data-priority="查表定位">查表定位</button>
+                  </div>
+                </div>
+              </div>
+            </header>
+            <div class="layout">
+              <nav class="toc" aria-label="目录">
+                <h2>目录</h2>
+                <ol>{{TOC}}</ol>
+                <div class="sub"><ol>
+                  <li><a href="#sources">出处索引</a></li>
+                  <li><a href="#notes">资料说明</a></li>
+                </ol></div>
+              </nav>
+              <main>
+                {{BODY}}
+                <section class="section" id="sources">
+                  <h2>出处索引</h2>
+                  <p class="chapter-lead">点击任一出处可回到正文；展开可查看该页抽取到的原文。</p>
+                  <div class="table-wrap">{{SOURCES}}</div>
+                </section>
+              </main>
+            </div>
+            <footer class="notes" id="notes">
+              <div class="box">
+                <h2>资料说明</h2>
+                <p>本指南的每个知识点均标注了原文出处；未标注出处的内容请以课件原文为准。</p>
+                {{MATERIAL_NOTES}}
+              </div>
+            </footer>
+            <a id="backtop" href="#top">回到顶部</a>
+            <script>
+            (function () {
+              var q = document.getElementById('q');
+              var topics = Array.prototype.slice.call(document.querySelectorAll('.topic'));
+              var sections = Array.prototype.slice.call(document.querySelectorAll('main .section'));
+              var filter = 'all';
+
+              function apply() {
+                var term = (q && q.value || '').trim().toLowerCase();
+                topics.forEach(function (t) {
+                  var text = (t.textContent || '').toLowerCase();
+                  var priority = t.getAttribute('data-priority') || '';
+                  var okText = !term || text.indexOf(term) >= 0;
+                  var okPriority = filter === 'all' || priority === filter;
+                  t.classList.toggle('hidden', !(okText && okPriority));
+                });
+                sections.forEach(function (s) {
+                  if (s.id === 'sources') { return; }
+                  var visible = s.querySelector('.topic:not(.hidden)') || s.querySelector('.topic') === null;
+                  var hasTopics = s.querySelector('.topic') !== null;
+                  s.classList.toggle('hidden', hasTopics && !s.querySelector('.topic:not(.hidden)'));
+                });
+              }
+              if (q) { q.addEventListener('input', apply); }
+              document.querySelectorAll('.filters button').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  document.querySelectorAll('.filters button').forEach(function (b) {
+                    b.classList.remove('active');
+                  });
+                  btn.classList.add('active');
+                  filter = btn.getAttribute('data-priority');
+                  apply();
+                });
+              });
+            })();
+            </script>
+            </body>
+            </html>
+            """;
+}

@@ -1,0 +1,191 @@
+package com.examhelper.index;
+
+
+import com.examhelper.config.ExamHelperProperties;
+import com.examhelper.ingest.Chunker;
+import com.examhelper.llm.LlmClient;
+import com.examhelper.llm.SchemaValidator;
+import com.examhelper.model.Models.ChunkRow;
+import com.examhelper.store.Db;
+import com.examhelper.util.Json;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * 块级索引：批量调用 flash 生成摘要/知识点/优先级；无 Key 或失败时回退规则摘要。
+ * 已索引的块不重复处理，支持增量与断点续跑。
+ */
+@Component
+public class ChunkIndexer {
+
+    private static final Logger log = LoggerFactory.getLogger(ChunkIndexer.class);
+
+    private static final String SYSTEM = """
+            你是课程资料索引助手。为每个材料片段生成紧凑摘要、知识点标签与优先级。
+            只输出 JSON：{"items":[{"chunkId":"原样返回","summary":"不超过80字",
+            "knowledgePoints":["知识点1","知识点2"],"priority":"必会|常考|了解|查表定位"}]}
+            不得编造片段中没有的内容。""";
+
+    public record Result(String mode, int total, int indexed, int skipped, int failed,
+                         int promptTokens, int completionTokens) {
+    }
+
+    private final Db db;
+    private final LlmClient llm;
+    private final ExamHelperProperties props;
+
+    public ChunkIndexer(Db db, LlmClient llm, ExamHelperProperties props) {
+        this.db = db;
+        this.llm = llm;
+        this.props = props;
+    }
+
+    public Result index(String courseId) {
+        List<ChunkRow> chunks = db.listChunks(courseId);
+        Set<String> done = db.indexedChunkIds(courseId);
+        List<ChunkRow> todo = new ArrayList<>();
+        for (ChunkRow c : chunks) {
+            if (!done.contains(c.id())) {
+                todo.add(c);
+            }
+        }
+        boolean useLlm = llm.available() && !"false".equalsIgnoreCase(props.index().llmEnabled());
+        int batchSize = Math.max(1, props.index().batchSize());
+        int indexed = 0;
+        int failed = 0;
+        int promptTokens = 0;
+        int completionTokens = 0;
+
+        for (int from = 0; from < todo.size(); from += batchSize) {
+            List<ChunkRow> batch = todo.subList(from, Math.min(todo.size(), from + batchSize));
+            boolean batchDone = false;
+            if (useLlm) {
+                try {
+                    LlmClient.LlmResult result = llm.chat("course:" + courseId, "Indexer",
+                            null, "flash", SYSTEM, buildUser(batch), true, 1600);
+                    promptTokens += result.promptTokens();
+                    completionTokens += result.completionTokens();
+                    indexed += applyLlm(batch, result.content());
+                    batchDone = true;
+                } catch (Exception e) {
+                    failed++;
+                    log.warn("索引批次失败，回退规则摘要: {}", e.toString());
+                }
+            }
+            if (!batchDone) {
+                for (ChunkRow c : batch) {
+                    applyRule(c);
+                    indexed++;
+                }
+            }
+        }
+        return new Result(useLlm ? "llm" : "offline", chunks.size(), indexed,
+                chunks.size() - todo.size(), failed, promptTokens, completionTokens);
+    }
+
+    private String buildUser(List<ChunkRow> batch) {
+        StringBuilder sb = new StringBuilder("课程片段如下，请逐条索引：\n");
+        for (ChunkRow c : batch) {
+            sb.append("\nchunkId=").append(c.id())
+                    .append("，定位=").append(c.locKind()).append(" ").append(c.locStart())
+                    .append("，标题=").append(c.headingPath()).append("\n");
+            String text = c.text() == null ? "" : c.text();
+            sb.append(text.length() > 800 ? text.substring(0, 800) : text).append("\n");
+        }
+        return sb.toString();
+    }
+
+    private int applyLlm(List<ChunkRow> batch, String content) {
+        JsonNode root = SchemaValidator.parseObject(content);
+        Map<String, ChunkRow> byId = new HashMap<>();
+        batch.forEach(c -> byId.put(c.id(), c));
+        int applied = 0;
+        JsonNode items = root.path("items");
+        int index = 0;
+        for (JsonNode item : items) {
+            ChunkRow chunk = byId.get(item.path("chunkId").asText(""));
+            if (chunk == null && index < batch.size()) {
+                chunk = batch.get(index);
+            }
+            index++;
+            if (chunk == null) {
+                continue;
+            }
+            SchemaValidator.Validation validation = SchemaValidator.validateChunkIndex(item);
+            if (!validation.valid()) {
+                applyRule(chunk);
+                applied++;
+                continue;
+            }
+            String summary = item.path("summary").asText("").strip();
+            String priority = item.path("priority").asText("了解");
+            db.upsertChunkIndex(chunk.id(), summary,
+                    Json.write(item.path("knowledgePoints")), priority, "LLM");
+            db.updateChunkSummary(chunk.id(), summary, priority);
+            applied++;
+        }
+        for (ChunkRow c : batch) {
+            if (applied == 0) {
+                applyRule(c);
+            }
+        }
+        return applied == 0 ? batch.size() : applied;
+    }
+
+    public void applyRule(ChunkRow chunk) {
+        String summary = chunk.summary();
+        if (summary == null || summary.isBlank()) {
+            summary = Chunker.summarize(chunk.text() == null ? "" : chunk.text());
+        }
+        String priority = chunk.priority() == null || chunk.priority().isBlank()
+                ? "了解" : chunk.priority();
+        if (!SchemaValidator.PRIORITIES.contains(priority)) {
+            priority = "了解";
+        }
+        List<String> points = new ArrayList<>();
+        for (String line : (chunk.text() == null ? "" : chunk.text()).split("\n")) {
+            String s = line.strip();
+            if (s.length() >= 8 && s.length() <= 80 && !points.contains(s)) {
+                points.add(s);
+            }
+            if (points.size() >= 3) {
+                break;
+            }
+        }
+        db.upsertChunkIndex(chunk.id(), summary, Json.write(points), priority, "RULE");
+        db.updateChunkSummary(chunk.id(), summary, priority);
+    }
+
+    /** 供索引 API 预检：返回尚未索引的块数。 */
+    public int pending(String courseId) {
+        Set<String> done = db.indexedChunkIds(courseId);
+        int count = 0;
+        for (ChunkRow c : db.listChunks(courseId)) {
+            if (!done.contains(c.id())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private ObjectNode summaryNode(ChunkRow c) {
+        ObjectNode node = Json.MAPPER.createObjectNode();
+        node.put("chunkId", c.id());
+        node.put("text", c.text());
+        return node;
+    }
+
+    private ArrayNode emptyArray() {
+        return Json.MAPPER.createArrayNode();
+    }
+}

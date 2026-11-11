@@ -1,0 +1,58 @@
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    max-swallow-size: -1
+
+spring:
+  servlet:
+    multipart:
+      max-file-size: ${EXAMHELPER_UPLOAD_MAX_FILE:200MB}
+      max-request-size: ${EXAMHELPER_UPLOAD_MAX_REQUEST:400MB}
+  web:
+    resources:
+      cache:
+        period: 0
+
+examhelper:
+  data-dir: ${EXAMHELPER_DATA_DIR:./data}
+  # 允许从服务器本地目录导入资料（演示用，可用逗号分隔多个根目录）
+  import-roots: ${EXAMHELPER_IMPORT_ROOTS:../资料样例}
+  llm:
+    base-url: ${EXAMHELPER_LLM_BASE_URL:https://api.deepseek.com/v1}
+    api-key: ${EXAMHELPER_LLM_API_KEY:}
+    model-flash: ${EXAMHELPER_MODEL_FLASH:deepseek-flash}
+    model-pro: ${EXAMHELPER_MODEL_PRO:deepseek-v4-pro}
+    timeout-seconds: ${EXAMHELPER_LLM_TIMEOUT:180}
+    # 未配置 API Key 时自动使用离线抽取式生成，保证演示链路可跑
+    mock: ${EXAMHELPER_LLM_MOCK:auto}
+    max-retries: ${EXAMHELPER_LLM_MAX_RETRIES:3}
+  index:
+    batch-size: ${EXAMHELPER_INDEX_BATCH:20}
+    concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
+    # auto：有 Key 时调用 flash，无 Key 时规则摘要
+    llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
+  plan:
+    default-budget: ${EXAMHELPER_PLAN_BUDGET:4000}
+    default-depth: ${EXAMHELPER_PLAN_DEPTH:standard}
+    max-chapters: ${EXAMHELPER_PLAN_MAX_CHAPTERS:30}
+  retrieve:
+    max-chunks-per-chapter: ${EXAMHELPER_RETRIEVE_MAX_CHUNKS:8}
+  write:
+    max-output-tokens: ${EXAMHELPER_WRITE_MAX_OUTPUT:3000}
+    max-input-chars: ${EXAMHELPER_WRITE_MAX_INPUT_CHARS:12000}
+  review:
+    llm-enabled: ${EXAMHELPER_REVIEW_LLM:false}
+    max-rewrite: ${EXAMHELPER_REVIEW_MAX_REWRITE:1}
+    context-chars: ${EXAMHELPER_REVIEW_CONTEXT_CHARS:400}
+  quota:
+    enabled: ${EXAMHELPER_QUOTA_ENABLED:false}
+    task-token-budget: ${EXAMHELPER_TASK_TOKEN_BUDGET:200000}
+    daily-token-limit: ${EXAMHELPER_DAILY_TOKEN_LIMIT:1000000}
+  baseline:
+    # 字符 → token 的估算系数；完成真实调用后由 CALIBRATED 记录覆盖
+    clean-coef: ${EXAMHELPER_BASELINE_CLEAN_COEF:0.7}
+    raw-coef: ${EXAMHELPER_BASELINE_RAW_COEF:0.7}
+
+logging:
+  level:
+    com.examhelper: INFO
