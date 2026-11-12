@@ -7,6 +7,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -26,6 +29,9 @@ public final class StubLlmServer implements AutoCloseable {
     private final AtomicInteger completionTokens = new AtomicInteger(20);
     private volatile Mode mode = Mode.OK;
     private volatile String content = "{\"html\":\"<h2>测试章节</h2><p>内容 [S1]</p>\",\"memory\":\"测试记忆\"}";
+    private volatile List<String> contentSequence = List.of();
+    private final AtomicInteger sequenceIndex = new AtomicInteger();
+    private final List<String> requestBodies = Collections.synchronizedList(new ArrayList<>());
     private volatile long delayMs;
 
     public StubLlmServer() throws IOException {
@@ -53,6 +59,18 @@ public final class StubLlmServer implements AutoCloseable {
         return this;
     }
 
+    /** 按调用顺序返回不同内容，越界后重复最后一条。 */
+    public StubLlmServer contentSequence(String... contents) {
+        this.contentSequence = List.of(contents);
+        this.sequenceIndex.set(0);
+        return this;
+    }
+
+    /** 按顺序记录每次请求体，便于断言"只送本章材料"。 */
+    public List<String> requestBodies() {
+        return new ArrayList<>(requestBodies);
+    }
+
     public StubLlmServer delayMs(long delayMs) {
         this.delayMs = delayMs;
         return this;
@@ -67,8 +85,10 @@ public final class StubLlmServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         calls.incrementAndGet();
+        String request = "";
         try (InputStream in = exchange.getRequestBody()) {
-            in.readAllBytes();
+            request = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            requestBodies.add(request);
         }
         if (delayMs > 0) {
             try {
@@ -90,8 +110,12 @@ public final class StubLlmServer implements AutoCloseable {
             respond(exchange, 200, "not-a-json");
             return;
         }
+        String reply = contentSequence.isEmpty()
+                ? content
+                : contentSequence.get(Math.min(sequenceIndex.getAndIncrement(),
+                        contentSequence.size() - 1));
         String body = "{\"id\":\"stub\",\"model\":\"stub-model\",\"choices\":[{\"index\":0,\"message\":"
-                + "{\"role\":\"assistant\",\"content\":" + quote(content) + "},\"finish_reason\":\"stop\"}],"
+                + "{\"role\":\"assistant\",\"content\":" + quote(reply) + "},\"finish_reason\":\"stop\"}],"
                 + "\"usage\":{\"prompt_tokens\":" + promptTokens.get()
                 + ",\"prompt_cache_hit_tokens\":" + cacheHitTokens.get()
                 + ",\"completion_tokens\":" + completionTokens.get() + "}}";

@@ -136,14 +136,31 @@ public class Db {
     // ---------------- course ----------------
 
     public synchronized void insertCourse(Course c) {
-        update("INSERT INTO course(id,name,type,created_at) VALUES(?,?,?,?)",
-                c.id(), c.name(), c.type(), c.createdAt());
+        insertCourse(c, null);
+    }
+
+    public synchronized void insertCourse(Course c, String userId) {
+        update("INSERT INTO course(id,name,type,created_at,user_id) VALUES(?,?,?,?,?)",
+                c.id(), c.name(), c.type(), c.createdAt(), userId);
     }
 
     public synchronized List<Course> listCourses() {
         return query("SELECT * FROM course ORDER BY created_at DESC", rs -> new Course(
                 rs.getString("id"), rs.getString("name"), rs.getString("type"),
                 rs.getLong("created_at")));
+    }
+
+    public synchronized List<Course> listCoursesByOwner(String userId) {
+        return query("SELECT * FROM course WHERE user_id=? ORDER BY created_at DESC",
+                rs -> new Course(rs.getString("id"), rs.getString("name"),
+                        rs.getString("type"), rs.getLong("created_at")), userId);
+    }
+
+    /** 存量课程的 user_id 为空，视为 legacy，仅管理员可见。 */
+    public synchronized String getCourseOwner(String id) {
+        List<String> list = query("SELECT user_id FROM course WHERE id=?",
+                rs -> rs.getString(1), id);
+        return list.isEmpty() ? null : list.get(0);
     }
 
     public synchronized Course getCourse(String id) {
@@ -319,6 +336,15 @@ public class Db {
         update("UPDATE task SET tokens_used=? WHERE id=?", tokens, id);
     }
 
+    public synchronized void setTaskRewriteCount(String id, int count) {
+        update("UPDATE task SET rewrite_count=? WHERE id=?", count, id);
+    }
+
+    public synchronized int getTaskRewriteCount(String id) {
+        return query("SELECT rewrite_count FROM task WHERE id=?", rs -> rs.getInt(1), id)
+                .stream().findFirst().orElse(0);
+    }
+
     public synchronized TaskRow getTask(String id) {
         List<TaskRow> list = query("SELECT * FROM task WHERE id=?", this::mapTask, id);
         return list.isEmpty() ? null : list.get(0);
@@ -345,16 +371,22 @@ public class Db {
                 rs.getInt("input_tokens"), rs.getInt("output_tokens")), taskId);
     }
 
+    public synchronized void markSectionReview(String taskId, int idx, boolean rewritten) {
+        update("UPDATE section SET reviewed=1, rewritten=? WHERE task_id=? AND idx=?",
+                rewritten ? 1 : 0, taskId, idx);
+    }
+
     // ---------------- trace ----------------
 
     public synchronized void insertTrace(TraceRow t) {
         update("""
-                INSERT INTO agent_trace(task_id,agent,model,prompt_tokens,cache_hit_tokens,
+                INSERT INTO agent_trace(task_id,user_id,agent,model,prompt_tokens,cache_hit_tokens,
                   completion_tokens,latency_ms,created_at,chapter,success,error_code,request_id)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                t.taskId(), t.agent(), t.model(), t.promptTokens(), t.cacheHitTokens(),
-                t.completionTokens(), t.latencyMs(), System.currentTimeMillis(),
-                t.chapter(), t.success() ? 1 : 0, t.errorCode(), t.requestId());
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                t.taskId(), t.userId(), t.agent(), t.model(), t.promptTokens(),
+                t.cacheHitTokens(), t.completionTokens(), t.latencyMs(),
+                System.currentTimeMillis(), t.chapter(), t.success() ? 1 : 0,
+                t.errorCode(), t.requestId());
     }
 
     public synchronized List<TraceRow> listTraces(String taskId) {
@@ -480,6 +512,30 @@ public class Db {
         return list.isEmpty() ? null : list.get(0);
     }
 
+    // ---------------- review finding ----------------
+
+    public synchronized void insertReviewFinding(com.examhelper.model.Models.ReviewFindingRow f) {
+        update("""
+                INSERT INTO review_finding(id,task_id,chapter,rule,severity,slot,message,
+                  source,resolved,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                f.id(), f.taskId(), f.chapter(), f.rule(), f.severity(), f.slot(), f.message(),
+                f.source(), f.resolved() ? 1 : 0, f.createdAt());
+    }
+
+    public synchronized List<com.examhelper.model.Models.ReviewFindingRow> listReviewFindings(
+            String taskId) {
+        return query("SELECT * FROM review_finding WHERE task_id=? ORDER BY created_at, id",
+                rs -> new com.examhelper.model.Models.ReviewFindingRow(
+                        rs.getString("id"), rs.getString("task_id"), rs.getString("chapter"),
+                        rs.getString("rule"), rs.getString("severity"), rs.getString("slot"),
+                        rs.getString("message"), rs.getString("source"),
+                        rs.getInt("resolved") != 0, rs.getLong("created_at")), taskId);
+    }
+
+    public synchronized void resolveFinding(String id) {
+        update("UPDATE review_finding SET resolved=1 WHERE id=?", id);
+    }
+
     // ---------------- task event ----------------
 
     public synchronized void insertTaskEvent(String taskId, String phase, String status,
@@ -497,7 +553,287 @@ public class Db {
                 rs.getLong("created_at")), taskId);
     }
 
+    // ---------------- user ----------------
+
+    public synchronized void insertUser(com.examhelper.model.Models.UserRow u) {
+        update("""
+                INSERT INTO user(id,username,display_name,password_hash,role,status,
+                  daily_budget_tokens,bonus_tokens,invite_code,created_at,last_login_at,
+                  last_login_ip_hash,failed_login_count,locked_until)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                u.id(), u.username(), u.displayName(), u.passwordHash(), u.role(), u.status(),
+                u.dailyBudgetTokens(), u.bonusTokens(), u.inviteCode(), u.createdAt(),
+                u.lastLoginAt(), u.lastLoginIpHash(), u.failedLoginCount(), u.lockedUntil());
+    }
+
+    public synchronized com.examhelper.model.Models.UserRow getUserById(String id) {
+        return query("SELECT * FROM user WHERE id=?", this::mapUser, id)
+                .stream().findFirst().orElse(null);
+    }
+
+    /** username 必须已按小写规范化。 */
+    public synchronized com.examhelper.model.Models.UserRow getUserByUsername(String username) {
+        return query("SELECT * FROM user WHERE username=?", this::mapUser, username)
+                .stream().findFirst().orElse(null);
+    }
+
+    public synchronized List<com.examhelper.model.Models.UserRow> listUsers(int limit, int offset) {
+        return query("SELECT * FROM user ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                this::mapUser, limit, offset);
+    }
+
+    public synchronized int countUsers() {
+        return query("SELECT COUNT(*) c FROM user", rs -> rs.getInt("c"))
+                .stream().findFirst().orElse(0);
+    }
+
+    public synchronized List<com.examhelper.model.Models.UserRow> searchUsers(
+            String keyword, String status, int limit, int offset) {
+        StringBuilder sql = new StringBuilder("SELECT * FROM user WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (keyword != null && !keyword.isBlank()) {
+            sql.append(" AND (username LIKE ? OR display_name LIKE ?)");
+            String like = "%" + keyword.strip() + "%";
+            args.add(like);
+            args.add(like);
+        }
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND status=?");
+            args.add(status);
+        }
+        sql.append(" ORDER BY created_at DESC LIMIT ? OFFSET ?");
+        args.add(limit);
+        args.add(offset);
+        return query(sql.toString(), this::mapUser, args.toArray());
+    }
+
+    public synchronized int countUsersFiltered(String keyword, String status) {
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) c FROM user WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (keyword != null && !keyword.isBlank()) {
+            sql.append(" AND (username LIKE ? OR display_name LIKE ?)");
+            String like = "%" + keyword.strip() + "%";
+            args.add(like);
+            args.add(like);
+        }
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND status=?");
+            args.add(status);
+        }
+        return query(sql.toString(), rs -> rs.getInt("c"), args.toArray())
+                .stream().findFirst().orElse(0);
+    }
+
+    public synchronized void updateUserLoginSuccess(String id, long now, String ipHash) {
+        update("""
+                UPDATE user SET last_login_at=?, last_login_ip_hash=?, failed_login_count=0,
+                  locked_until=NULL WHERE id=?""", now, ipHash, id);
+    }
+
+    public synchronized void updateUserLoginFailure(String id, int failed, Long lockedUntil) {
+        update("UPDATE user SET failed_login_count=?, locked_until=? WHERE id=?",
+                failed, lockedUntil, id);
+    }
+
+    public synchronized void updateUserBudget(String id, long budget) {
+        update("UPDATE user SET daily_budget_tokens=? WHERE id=?", budget, id);
+    }
+
+    public synchronized void updateUserStatus(String id, String status) {
+        update("UPDATE user SET status=? WHERE id=?", status, id);
+    }
+
+    public synchronized void addUserBonusTokens(String id, long tokens) {
+        update("UPDATE user SET bonus_tokens=bonus_tokens+? WHERE id=?", tokens, id);
+    }
+
+    // ---------------- session ----------------
+
+    public synchronized void insertSession(com.examhelper.model.Models.SessionRow s) {
+        update("""
+                INSERT INTO session(id_hash,user_id,created_at,last_seen_at,expires_at,revoked)
+                VALUES(?,?,?,?,?,?)""",
+                s.idHash(), s.userId(), s.createdAt(), s.lastSeenAt(), s.expiresAt(),
+                s.revoked() ? 1 : 0);
+    }
+
+    public synchronized com.examhelper.model.Models.SessionRow findSession(String idHash) {
+        return query("SELECT * FROM session WHERE id_hash=?", rs -> new com.examhelper.model.Models.SessionRow(
+                        rs.getString("id_hash"), rs.getString("user_id"),
+                        rs.getLong("created_at"), rs.getLong("last_seen_at"),
+                        rs.getLong("expires_at"), rs.getInt("revoked") != 0), idHash)
+                .stream().findFirst().orElse(null);
+    }
+
+    public synchronized void touchSession(String idHash, long now) {
+        update("UPDATE session SET last_seen_at=? WHERE id_hash=?", now, idHash);
+    }
+
+    public synchronized void revokeSession(String idHash) {
+        update("UPDATE session SET revoked=1 WHERE id_hash=?", idHash);
+    }
+
+    public synchronized void revokeUserSessions(String userId) {
+        update("UPDATE session SET revoked=1 WHERE user_id=? AND revoked=0", userId);
+    }
+
+    public synchronized void deleteExpiredSessions(long now) {
+        update("DELETE FROM session WHERE expires_at < ? OR revoked=1", now);
+    }
+
+    // ---------------- invite ----------------
+
+    public synchronized void insertInvite(com.examhelper.model.Models.InviteRow i) {
+        update("""
+                INSERT INTO invite(code,bonus_tokens,status,expires_at,created_by,used_by,
+                  used_at,batch_id,created_at,daily_token_limit,used_today,date)
+                VALUES(?,?,?,?,?,?,?,?,?,?,0,NULL)""",
+                i.code(), i.bonusTokens(), i.status(), i.expiresAt(), i.createdBy(), i.usedBy(),
+                i.usedAt(), i.batchId(), i.createdAt(), i.bonusTokens());
+    }
+
+    public synchronized com.examhelper.model.Models.InviteRow getInvite(String code) {
+        return query("SELECT * FROM invite WHERE code=?", rs -> new com.examhelper.model.Models.InviteRow(
+                        rs.getString("code"), rs.getLong("bonus_tokens"),
+                        rs.getString("status"), nullableLong(rs, "expires_at"),
+                        rs.getString("created_by"), rs.getString("used_by"),
+                        nullableLong(rs, "used_at"), rs.getString("batch_id"),
+                        rs.getLong("created_at")), code)
+                .stream().findFirst().orElse(null);
+    }
+
+    /** 条件更新：只有 UNUSED 才能兑换成功，返回受影响行数。 */
+    public synchronized int markInviteUsed(String code, String userId, long now) {
+        return updateCount("""
+                UPDATE invite SET status='USED', used_by=?, used_at=?
+                WHERE code=? AND status='UNUSED'""", userId, now, code);
+    }
+
+    public synchronized void disableInvite(String code) {
+        update("UPDATE invite SET status='DISABLED' WHERE code=? AND status='UNUSED'", code);
+    }
+
+    public synchronized List<com.examhelper.model.Models.InviteRow> listInvites(int limit,
+                                                                               int offset) {
+        return query("SELECT * FROM invite ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                rs -> new com.examhelper.model.Models.InviteRow(
+                        rs.getString("code"), rs.getLong("bonus_tokens"),
+                        rs.getString("status"), nullableLong(rs, "expires_at"),
+                        rs.getString("created_by"), rs.getString("used_by"),
+                        nullableLong(rs, "used_at"), rs.getString("batch_id"),
+                        rs.getLong("created_at")), limit, offset);
+    }
+
+    public synchronized int countInvites() {
+        return query("SELECT COUNT(*) c FROM invite", rs -> rs.getInt("c"))
+                .stream().findFirst().orElse(0);
+    }
+
+    // ---------------- admin audit ----------------
+
+    public synchronized void insertAdminAudit(String id, String adminUserId, String action,
+                                              String targetType, String targetId,
+                                              String detailJson, String ipHash, long createdAt) {
+        update("""
+                INSERT INTO admin_audit(id,admin_user_id,action,target_type,target_id,
+                  detail_json,ip_hash,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+                id, adminUserId, action, targetType, targetId, detailJson, ipHash, createdAt);
+    }
+
+    public synchronized List<com.examhelper.model.Models.AuditRow> listAdminAudits(int limit,
+                                                                                   int offset) {
+        return query("SELECT * FROM admin_audit ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                rs -> new com.examhelper.model.Models.AuditRow(
+                        rs.getString("id"), rs.getString("admin_user_id"), rs.getString("action"),
+                        rs.getString("target_type"), rs.getString("target_id"),
+                        rs.getString("detail_json"), rs.getString("ip_hash"),
+                        rs.getLong("created_at")), limit, offset);
+    }
+
+    public synchronized int countAdminAudits() {
+        return query("SELECT COUNT(*) c FROM admin_audit", rs -> rs.getInt("c"))
+                .stream().findFirst().orElse(0);
+    }
+
+    // ---------------- usage ----------------
+
+    /** 与 agent_trace 在同一事务内累加的真实/估算用量。 */
+    public synchronized void addUsage(String userId, String date, int prompt, int cacheHit,
+                                      int completion, boolean estimated) {
+        if (userId == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        int used = estimated ? 0 : prompt + completion;
+        int est = estimated ? prompt + completion : 0;
+        update("""
+                INSERT INTO user_daily_usage(user_id,usage_date,prompt_tokens,cache_hit_tokens,
+                  completion_tokens,used_tokens,estimated_tokens,calls,updated_at)
+                VALUES(?,?,?,?,?,?,?,1,?)
+                ON CONFLICT(user_id,usage_date) DO UPDATE SET
+                  prompt_tokens=prompt_tokens+excluded.prompt_tokens,
+                  cache_hit_tokens=cache_hit_tokens+excluded.cache_hit_tokens,
+                  completion_tokens=completion_tokens+excluded.completion_tokens,
+                  used_tokens=used_tokens+excluded.used_tokens,
+                  estimated_tokens=estimated_tokens+excluded.estimated_tokens,
+                  calls=calls+1, updated_at=excluded.updated_at""",
+                userId, date, prompt, cacheHit, completion, used, est, now);
+    }
+
+    public synchronized long usedTokensOn(String userId, String date) {
+        return query("""
+                SELECT COALESCE(used_tokens,0)+COALESCE(estimated_tokens,0) v
+                FROM user_daily_usage WHERE user_id=? AND usage_date=?""",
+                rs -> rs.getLong("v"), userId, date).stream().findFirst().orElse(0L);
+    }
+
+    public synchronized long actualTokensOn(String userId, String date) {
+        return query("""
+                SELECT COALESCE(used_tokens,0) v FROM user_daily_usage
+                WHERE user_id=? AND usage_date=?""",
+                rs -> rs.getLong("v"), userId, date).stream().findFirst().orElse(0L);
+    }
+
+    public synchronized long estimatedTokensOn(String userId, String date) {
+        return query("""
+                SELECT COALESCE(estimated_tokens,0) v FROM user_daily_usage
+                WHERE user_id=? AND usage_date=?""",
+                rs -> rs.getLong("v"), userId, date).stream().findFirst().orElse(0L);
+    }
+
+    public synchronized long totalTokensByUser(String userId) {
+        return query("""
+                SELECT COALESCE(SUM(prompt_tokens+completion_tokens),0) v
+                FROM agent_trace WHERE user_id=?""",
+                rs -> rs.getLong("v"), userId).stream().findFirst().orElse(0L);
+    }
+
+    /** 只重置额度计数，不删除 agent_trace 历史。 */
+    public synchronized void resetDailyUsage(String userId, String date, long now) {
+        update("""
+                INSERT INTO user_daily_usage(user_id,usage_date,used_tokens,estimated_tokens,
+                  reset_at,updated_at) VALUES(?,?,0,0,?,?)
+                ON CONFLICT(user_id,usage_date) DO UPDATE SET
+                  used_tokens=0, estimated_tokens=0, reset_at=excluded.reset_at,
+                  updated_at=excluded.updated_at""", userId, date, now, now);
+    }
+
     // ---------------- helpers ----------------
+
+    private com.examhelper.model.Models.UserRow mapUser(ResultSet rs) throws SQLException {
+        return new com.examhelper.model.Models.UserRow(
+                rs.getString("id"), rs.getString("username"), rs.getString("display_name"),
+                rs.getString("password_hash"), rs.getString("role"), rs.getString("status"),
+                rs.getLong("daily_budget_tokens"), rs.getLong("bonus_tokens"),
+                rs.getString("invite_code"), rs.getLong("created_at"),
+                nullableLong(rs, "last_login_at"), rs.getString("last_login_ip_hash"),
+                rs.getInt("failed_login_count"), nullableLong(rs, "locked_until"));
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
+    }
 
     private DocumentRow mapDoc(ResultSet rs) throws SQLException {
         return new DocumentRow(rs.getString("id"), rs.getString("course_id"),
@@ -526,7 +862,8 @@ public class Db {
     }
 
     private TraceRow mapTrace(ResultSet rs) throws SQLException {
-        return new TraceRow(rs.getString("task_id"), rs.getString("agent"), rs.getString("model"),
+        return new TraceRow(rs.getString("task_id"), rs.getString("user_id"),
+                rs.getString("agent"), rs.getString("model"),
                 rs.getInt("prompt_tokens"), rs.getInt("cache_hit_tokens"),
                 rs.getInt("completion_tokens"), rs.getLong("latency_ms"),
                 rs.getString("chapter"), rs.getInt("success") != 0,
@@ -544,6 +881,15 @@ public class Db {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             bind(ps, args);
             ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("SQL 执行失败: " + sql, e);
+        }
+    }
+
+    private int updateCount(String sql, Object... args) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            bind(ps, args);
+            return ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("SQL 执行失败: " + sql, e);
         }

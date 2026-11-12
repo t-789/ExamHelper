@@ -16,9 +16,11 @@ import org.springframework.stereotype.Component;
 public class TokenMeter {
 
     private final Db db;
+    private final QuotaService quotaService;
 
-    public TokenMeter(Db db) {
+    public TokenMeter(Db db, QuotaService quotaService) {
         this.db = db;
+        this.quotaService = quotaService;
     }
 
     public String normalizeBasis(String basis) {
@@ -40,7 +42,9 @@ public class TokenMeter {
         TokenTotal total = db.totalTokens(taskId);
         List<TokenGroup> byAgent = db.tokenGroups(taskId, "agent");
         List<TokenGroup> byChapter = db.tokenGroups(taskId, "chapter");
-        return payload(total, baseline, normalized, byAgent, byChapter);
+        String userId = db.getCourseOwner(task.courseId());
+        long remaining = quotaService.snapshot(userId).remaining();
+        return payload(total, baseline, normalized, byAgent, byChapter, userId, remaining);
     }
 
     public Map<String, Object> dashboard(String courseId, String basis) {
@@ -82,7 +86,8 @@ public class TokenMeter {
     }
 
     private Map<String, Object> payload(TokenTotal total, int baseline, String basis,
-                                        List<TokenGroup> byAgent, List<TokenGroup> byChapter) {
+                                        List<TokenGroup> byAgent, List<TokenGroup> byChapter,
+                                        String userId, long remaining) {
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("basis", basis);
         resp.put("promptTokens", total.promptTokens());
@@ -95,6 +100,8 @@ public class TokenMeter {
         resp.put("savingRate", TokenMath.savingRate(baseline, total.total()));
         resp.put("byAgent", byAgent);
         resp.put("byChapter", byChapter);
+        resp.put("userId", userId);
+        resp.put("remaining", remaining);
         return resp;
     }
 }

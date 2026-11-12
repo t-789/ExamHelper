@@ -1,6 +1,8 @@
 package com.examhelper.index;
 
+import com.examhelper.billing.QuotaService;
 import com.examhelper.model.Models.KnowledgeMapRow;
+import com.examhelper.store.Db;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -23,15 +25,19 @@ public class IndexService {
     private final ChunkIndexer indexer;
     private final KnowledgeMapBuilder mapBuilder;
     private final ExamBlueprintBuilder blueprintBuilder;
+    private final Db db;
+    private final QuotaService quotaService;
     private final ExecutorService executor;
     private final Map<String, IndexState> states = new ConcurrentHashMap<>();
 
     public IndexService(ChunkIndexer indexer, KnowledgeMapBuilder mapBuilder,
-                        ExamBlueprintBuilder blueprintBuilder,
+                        ExamBlueprintBuilder blueprintBuilder, Db db, QuotaService quotaService,
                         @Qualifier("indexExecutor") ExecutorService executor) {
         this.indexer = indexer;
         this.mapBuilder = mapBuilder;
         this.blueprintBuilder = blueprintBuilder;
+        this.db = db;
+        this.quotaService = quotaService;
         this.executor = executor;
     }
 
@@ -45,17 +51,19 @@ public class IndexService {
         if (current != null && "RUNNING".equals(current.status())) {
             throw new IllegalStateException("INDEX_RUNNING");
         }
+        String ownerId = db.getCourseOwner(courseId);
+        quotaService.requireMin(ownerId);
         long now = System.currentTimeMillis();
         String jobId = com.examhelper.util.Json.id();
         states.put(courseId, new IndexState(jobId, "RUNNING", "INDEXING", 0, 0, 0, 0, 0,
                 0, "offline", now, 0));
-        executor.submit(() -> run(courseId, jobId));
+        executor.submit(() -> run(courseId, jobId, ownerId));
         return states.get(courseId);
     }
 
-    private void run(String courseId, String jobId) {
+    private void run(String courseId, String jobId, String ownerId) {
         try {
-            ChunkIndexer.Result index = indexer.index(courseId);
+            ChunkIndexer.Result index = indexer.index(courseId, ownerId);
             KnowledgeMapRow map = mapBuilder.build(courseId);
             blueprintBuilder.build(courseId);
             IndexState state = states.get(courseId);

@@ -307,4 +307,15 @@ th { color: var(--muted); font-weight: 600; background: #fafbfa; }
 .tree ul { margin: 4px 0 8px; padding-left: 18px; }
 .tree li { margin: 2px 0; }
 .tree a { color: var(--accent); text-decoration: none; }
+
+.user-box { display: flex; align-items: center; gap: 8px; }
+
+.auth-wrap { display: flex; justify-content: center; padding: 40px 16px; }
+.auth-card { width: 100%; max-width: 420px; }
+.auth-tabs { display: flex; gap: 8px; margin: 16px 0; }
+.auth-tabs button {
+  flex: 1; border: 1px solid var(--line); background: #fff; color: var(--text);
+  padding: 8px; border-radius: 8px; cursor: pointer; font: inherit;
+}
+.auth-tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .tree a:hover { text-decoration: underline; }

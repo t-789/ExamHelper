@@ -13,7 +13,9 @@ public record ExamHelperProperties(
         Write write,
         Review review,
         Quota quota,
-        Baseline baseline
+        Baseline baseline,
+        Auth auth,
+        Invite invite
 ) {
     public record Llm(
             String baseUrl,
@@ -38,12 +40,27 @@ public record ExamHelperProperties(
     public record Write(int maxOutputTokens, int maxInputChars) {
     }
 
-    public record Review(boolean llmEnabled, int maxRewrite, int contextChars) {
+    public record Review(boolean llmEnabled, int maxRewrite, int contextChars,
+                         String llmSevereRules) {
     }
 
-    public record Quota(boolean enabled, int taskTokenBudget, int dailyTokenLimit) {
+    public record Quota(boolean enabled, int taskTokenBudget, int dailyTokenLimit,
+                        int minRequiredTokens) {
     }
 
     public record Baseline(double cleanCoef, double rawCoef) {
+    }
+
+    /**
+     * 认证配置。enabled=false 时退化为匿名访问（仅本地冒烟／离线演示），
+     * adminPassword 只从环境变量读取，绝不写入配置文件或数据库种子。
+     */
+    public record Auth(boolean enabled, int sessionTtlHours, int loginMaxFailures,
+                       int loginLockMinutes, String adminUsername, String adminPassword,
+                       int pbkdf2Iterations, boolean cookieSecure, boolean csrfEnabled) {
+    }
+
+    public record Invite(int length, long defaultBonusTokens, int maxGeneratePerRequest,
+                         boolean required) {
     }
 }

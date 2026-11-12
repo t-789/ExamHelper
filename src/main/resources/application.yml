@@ -43,17 +43,39 @@ examhelper:
     max-output-tokens: ${EXAMHELPER_WRITE_MAX_OUTPUT:8192}
     max-input-chars: ${EXAMHELPER_WRITE_MAX_INPUT_CHARS:12000}
   review:
-    llm-enabled: ${EXAMHELPER_REVIEW_LLM:false}
+    # 有 Key 时对每章做一次 LLM 复核；无 Key 或置 false 时只跑规则质检
+    llm-enabled: ${EXAMHELPER_REVIEW_LLM:true}
     max-rewrite: ${EXAMHELPER_REVIEW_MAX_REWRITE:1}
     context-chars: ${EXAMHELPER_REVIEW_CONTEXT_CHARS:400}
+    # 需要从 WARNING 升级为 FATAL 的 LLM 规则，逗号分隔；默认空表示只标记不拦
+    llm-severe-rules: "${EXAMHELPER_REVIEW_SEVERE_RULES:}"
   quota:
-    enabled: ${EXAMHELPER_QUOTA_ENABLED:false}
-    task-token-budget: ${EXAMHELPER_TASK_TOKEN_BUDGET:200000}
-    daily-token-limit: ${EXAMHELPER_DAILY_TOKEN_LIMIT:1000000}
+    enabled: ${EXAMHELPER_QUOTA_ENABLED:true}
+    task-token-budget: ${EXAMHELPER_TASK_TOKEN_BUDGET:120000}
+    daily-token-limit: ${EXAMHELPER_DAILY_TOKEN_LIMIT:200000}
+    min-required-tokens: ${EXAMHELPER_QUOTA_MIN_REQUIRED:200}
   baseline:
     # 字符 → token 的估算系数；完成真实调用后由 CALIBRATED 记录覆盖
     clean-coef: ${EXAMHELPER_BASELINE_CLEAN_COEF:0.7}
     raw-coef: ${EXAMHELPER_BASELINE_RAW_COEF:0.7}
+  auth:
+    # 关闭后不校验会话，退化为匿名访问（仅本地冒烟/离线演示）
+    enabled: ${EXAMHELPER_AUTH_ENABLED:true}
+    session-ttl-hours: ${EXAMHELPER_SESSION_TTL_HOURS:168}
+    login-max-failures: ${EXAMHELPER_LOGIN_MAX_FAILURES:5}
+    login-lock-minutes: ${EXAMHELPER_LOGIN_LOCK_MINUTES:15}
+    admin-username: ${EXAMHELPER_ADMIN_USERNAME:admin}
+    # 仅从环境变量读取；为空则不创建管理员，禁止内置默认密码
+    admin-password: ${EXAMHELPER_ADMIN_PASSWORD:}
+    pbkdf2-iterations: ${EXAMHELPER_PBKDF2_ITERATIONS:120000}
+    cookie-secure: ${EXAMHELPER_COOKIE_SECURE:false}
+    # 写接口要求 X-Requested-With: XMLHttpRequest，拒绝跨站表单提交
+    csrf-enabled: ${EXAMHELPER_CSRF_ENABLED:true}
+  invite:
+    length: ${EXAMHELPER_INVITE_LENGTH:8}
+    default-bonus-tokens: ${EXAMHELPER_INVITE_BONUS_TOKENS:50000}
+    max-generate-per-request: ${EXAMHELPER_INVITE_MAX_GENERATE:50}
+    required: ${EXAMHELPER_INVITE_REQUIRED:true}
 
 logging:
   level:

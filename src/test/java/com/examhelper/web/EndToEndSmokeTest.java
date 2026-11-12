@@ -32,7 +32,8 @@ import org.springframework.test.web.servlet.MockMvc;
 @TestPropertySource(properties = {
         "examhelper.data-dir=target/test-data/e2e",
         "examhelper.import-roots=",
-        "examhelper.llm.api-key="
+        "examhelper.llm.api-key=",
+        "examhelper.auth.enabled=false"
 })
 class EndToEndSmokeTest {
 

@@ -12,12 +12,13 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * SQLite schema 版本化迁移。v1 = 原型基线，v2 = 索引/地图/质检/看板/额度扩展。
+ * SQLite schema 版本化迁移。v1 = 原型基线，v2 = 索引/地图/质检/看板扩展，
+ * v3 = 质检来源与打回计数 + 用户/会话/邀请码/日额度/审计。
  * 迁移在单事务内完成；失败回滚并拒绝启动，避免半迁移状态。
  */
 public final class SchemaMigrator {
 
-    public static final int TARGET_VERSION = 2;
+    public static final int TARGET_VERSION = 3;
 
     private SchemaMigrator() {
     }
@@ -27,7 +28,7 @@ public final class SchemaMigrator {
         if (version >= TARGET_VERSION) {
             return;
         }
-        if (version == 0 && tableExists(conn, "course")) {
+        if (tableExists(conn, "course")) {
             backup(dbFile, version);
         }
         boolean originalAutoCommit = conn.getAutoCommit();
@@ -48,6 +49,7 @@ public final class SchemaMigrator {
             createTables(conn);
             backfillLocKind(conn);
             createIndexes(conn);
+            migrateToV3(conn);
             try (Statement st = conn.createStatement()) {
                 st.execute("PRAGMA user_version=" + TARGET_VERSION);
             }
@@ -61,6 +63,74 @@ public final class SchemaMigrator {
             throw new SQLException("schema 迁移失败（已回滚）: " + e.getMessage(), e);
         } finally {
             conn.setAutoCommit(originalAutoCommit);
+        }
+    }
+
+    /** v3：质检来源/打回计数，以及用户体系与额度快表。全部幂等，可在 v2 库上重复执行。 */
+    private static void migrateToV3(Connection conn) throws SQLException {
+        addColumn(conn, "review_finding", "source", "TEXT NOT NULL DEFAULT 'RULE'");
+        addColumn(conn, "task", "rewrite_count", "INTEGER NOT NULL DEFAULT 0");
+        addColumn(conn, "section", "reviewed", "INTEGER NOT NULL DEFAULT 0");
+        addColumn(conn, "section", "rewritten", "INTEGER NOT NULL DEFAULT 0");
+        addColumn(conn, "course", "user_id", "TEXT");
+        addColumn(conn, "task", "user_id", "TEXT");
+        addColumn(conn, "agent_trace", "user_id", "TEXT");
+        addColumn(conn, "invite", "bonus_tokens", "INTEGER NOT NULL DEFAULT 0");
+        addColumn(conn, "invite", "status", "TEXT NOT NULL DEFAULT 'UNUSED'");
+        addColumn(conn, "invite", "expires_at", "INTEGER");
+        addColumn(conn, "invite", "created_by", "TEXT");
+        addColumn(conn, "invite", "used_by", "TEXT");
+        addColumn(conn, "invite", "used_at", "INTEGER");
+        addColumn(conn, "invite", "code_hash", "TEXT");
+        addColumn(conn, "invite", "batch_id", "TEXT");
+
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS user(
+                      id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT,
+                      password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'USER',
+                      status TEXT NOT NULL DEFAULT 'ACTIVE',
+                      daily_budget_tokens INTEGER NOT NULL DEFAULT 0,
+                      bonus_tokens INTEGER NOT NULL DEFAULT 0, invite_code TEXT,
+                      created_at INTEGER NOT NULL, last_login_at INTEGER, last_login_ip_hash TEXT,
+                      failed_login_count INTEGER NOT NULL DEFAULT 0, locked_until INTEGER)""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS session(
+                      id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER,
+                      last_seen_at INTEGER, expires_at INTEGER,
+                      revoked INTEGER NOT NULL DEFAULT 0, user_agent_hash TEXT, ip_hash TEXT)""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS user_daily_usage(
+                      user_id TEXT NOT NULL, usage_date TEXT NOT NULL,
+                      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                      cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+                      completion_tokens INTEGER NOT NULL DEFAULT 0,
+                      used_tokens INTEGER NOT NULL DEFAULT 0,
+                      estimated_tokens INTEGER NOT NULL DEFAULT 0,
+                      calls INTEGER NOT NULL DEFAULT 0, reset_at INTEGER, updated_at INTEGER,
+                      PRIMARY KEY(user_id, usage_date))""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS admin_audit(
+                      id TEXT PRIMARY KEY, admin_user_id TEXT NOT NULL, action TEXT NOT NULL,
+                      target_type TEXT, target_id TEXT, detail_json TEXT, ip_hash TEXT,
+                      created_at INTEGER)""");
+            st.execute("""
+                    UPDATE invite SET bonus_tokens = daily_token_limit
+                    WHERE bonus_tokens = 0 AND daily_token_limit IS NOT NULL AND daily_token_limit > 0""");
+            st.execute("UPDATE invite SET status='UNUSED' WHERE status IS NULL OR status=''");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_user_role_status ON user(role, status)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_user_created ON user(created_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_session_user ON session(user_id, revoked)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_session_expires ON session(expires_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_usage_date ON user_daily_usage(usage_date)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_audit_admin ON admin_audit(admin_user_id, created_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_audit_target ON admin_audit(target_type, target_id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_invite_status ON invite(status, expires_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_invite_created_by ON invite(created_by)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_invite_batch ON invite(batch_id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_trace_user ON agent_trace(user_id, created_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_task_user ON task(user_id, created_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_course_user ON course(user_id)");
         }
     }
 

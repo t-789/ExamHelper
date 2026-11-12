@@ -51,6 +51,10 @@ public class ChunkIndexer {
     }
 
     public Result index(String courseId) {
+        return index(courseId, null);
+    }
+
+    public Result index(String courseId, String ownerId) {
         List<ChunkRow> chunks = db.listChunks(courseId);
         Set<String> done = db.indexedChunkIds(courseId);
         List<ChunkRow> todo = new ArrayList<>();
@@ -71,7 +75,7 @@ public class ChunkIndexer {
             boolean batchDone = false;
             if (useLlm) {
                 try {
-                    LlmClient.LlmResult result = llm.chat("course:" + courseId, "Indexer",
+                    LlmClient.LlmResult result = llm.chat(ownerId, "course:" + courseId, "Indexer",
                             null, "flash", SYSTEM, buildUser(batch), true,
                             props.index().maxOutputTokens());
                     promptTokens += result.promptTokens();

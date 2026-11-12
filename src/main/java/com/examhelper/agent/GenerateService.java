@@ -1,17 +1,22 @@
 package com.examhelper.agent;
 
 import com.examhelper.agent.KnowledgeMap.Chapter;
+import com.examhelper.billing.QuotaService;
 import com.examhelper.config.ExamHelperProperties;
 import com.examhelper.llm.LlmClient;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
+import com.examhelper.model.Models.ReviewFindingRow;
 import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
 import com.examhelper.plan.PlanSpec;
 import com.examhelper.plan.ScopeParser;
 import com.examhelper.retrieve.CitationMap;
 import com.examhelper.retrieve.Retriever;
+import com.examhelper.review.LlmReviewer;
+import com.examhelper.review.ReviewFinding;
+import com.examhelper.review.ReviewRules;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
 import com.examhelper.write.MemoryCompressor;
@@ -26,10 +31,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -37,7 +44,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * 生成链路：ScopeParser → Planner（预算与范围）→ Retriever（选块打包）
- * → Writer（按章循环，携带结构化跨章记忆）→ Reviewer（规则检查）→ Assembler（HTML）。
+ * → Writer（按章循环，携带结构化跨章记忆）→ Reviewer（规则 + LLM 复核 + 单次打回）
+ * → Assembler（HTML）。
  * 未配置 LLM 时自动走离线抽取式生成，保证演示链路可跑。
  */
 @Service
@@ -48,19 +56,24 @@ public class GenerateService {
 
     private final Db db;
     private final LlmClient llm;
+    private final LlmReviewer llmReviewer;
     private final GuideAssembler assembler;
     private final ExamHelperProperties props;
     private final PromptBuilder promptBuilder;
+    private final QuotaService quotaService;
     private final java.util.concurrent.ExecutorService executor;
 
-    public GenerateService(Db db, LlmClient llm, GuideAssembler assembler,
+    public GenerateService(Db db, LlmClient llm, LlmReviewer llmReviewer, GuideAssembler assembler,
                            ExamHelperProperties props, PromptBuilder promptBuilder,
+                           QuotaService quotaService,
                            @Qualifier("generateExecutor") java.util.concurrent.ExecutorService executor) {
         this.db = db;
         this.llm = llm;
+        this.llmReviewer = llmReviewer;
         this.assembler = assembler;
         this.props = props;
         this.promptBuilder = promptBuilder;
+        this.quotaService = quotaService;
         this.executor = executor;
     }
 
@@ -96,6 +109,7 @@ public class GenerateService {
         if (scoped.isEmpty()) {
             scoped = chapters;
         }
+        quotaService.requireMin(db.getCourseOwner(courseId));
         String mode = llm.available() ? "llm" : "offline";
         Plan plan = plan(course, scoped, request, spec);
 
@@ -182,6 +196,7 @@ public class GenerateService {
         db.setTaskStatus(taskId, "RUNNING", null);
         try {
             Course course = db.getCourse(task.courseId());
+            String ownerId = db.getCourseOwner(task.courseId());
             Plan plan = parsePlan(db.getTaskPlan(taskId));
             Map<String, DocumentRow> docs = new HashMap<>();
             db.listDocuments(task.courseId()).forEach(d -> docs.put(d.id(), d));
@@ -189,8 +204,25 @@ public class GenerateService {
             List<SectionMemory> memories = new ArrayList<>();
             List<String> warnings = new ArrayList<>();
             int llmSections = 0;
+            int rewriteCount = db.getTaskRewriteCount(taskId);
+            int maxRewrite = props.review() == null ? 0 : Math.max(0, props.review().maxRewrite());
+            boolean partial = false;
 
             for (int i = 0; i < plan.chapters().size(); i++) {
+                if (quotaService.taskBudgetExceeded(taskId)) {
+                    partial = true;
+                    warnings.add("已达到单任务 token 预算，后续章节未生成");
+                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "TASK_BUDGET_EXCEEDED", 0);
+                    break;
+                }
+                try {
+                    quotaService.requireMin(ownerId);
+                } catch (com.examhelper.web.ApiException e) {
+                    partial = true;
+                    warnings.add("今日额度不足，后续章节未生成");
+                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "DAILY_QUOTA_EXCEEDED", 0);
+                    break;
+                }
                 PlanChapter cp = plan.chapters().get(i);
                 List<ChunkRow> chunks = resolveChunks(cp.chunkIds());
                 if (chunks.isEmpty()) {
@@ -198,17 +230,52 @@ public class GenerateService {
                 }
                 CitationMap citations = CitationMap.ofMap(cp.citations());
                 String crossMemory = MemoryCompressor.render(memories, 1600);
-                WriterOutput out = write(course, task, cp.chapter(), chunks, crossMemory,
-                        docs, warnings, citations);
+                PromptBuilder.Prompt prompt = promptBuilder.build(course, task.request(),
+                        cp.chapter(), task.depth() == null ? "standard" : task.depth(),
+                        task.needPractice(), false, chunks, docs, citations, crossMemory,
+                        "LOOKUP".equals(course.type()));
+
+                WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
+                        citations, warnings);
                 if (out.inputTokens() > 0) {
                     llmSections++;
                 }
-                warnings.addAll(reviewHtml(cp.chapter(), out.html(), citations.size()));
+
+                List<ReviewFinding> ruleFindings = ReviewRules.check(cp.chapter(), out.html(),
+                        cp.citations(), db::getChunk, db::getDocument);
+                List<ReviewFinding> llmFindings = llmReview(ownerId, taskId, cp.chapter(),
+                        out.html(), cp.citations());
+                List<ReviewFinding> firstFindings = new ArrayList<>(ruleFindings);
+                firstFindings.addAll(llmFindings);
+                List<ReviewFindingRow> firstRows = persistFindings(taskId, cp.chapter(),
+                        firstFindings);
+
+                boolean rewritten = false;
+                if (hasFatal(firstFindings) && rewriteCount < maxRewrite) {
+                    rewriteCount++;
+                    db.setTaskRewriteCount(taskId, rewriteCount);
+                    WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(), prompt,
+                            firstFindings, warnings);
+                    if (rewrittenOut != null) {
+                        out = rewrittenOut;
+                        rewritten = true;
+                        List<ReviewFinding> after = ReviewRules.check(cp.chapter(), out.html(),
+                                cp.citations(), db::getChunk, db::getDocument);
+                        resolveDisappeared(firstRows, after);
+                        persistNew(taskId, cp.chapter(), after, firstRows);
+                        long remaining = after.stream().filter(ReviewFinding::fatal).count();
+                        warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，已自动重写一次"
+                                + (remaining > 0 ? "，仍有 " + remaining + " 项未解决" : "，已修复"));
+                        db.insertTaskEvent(taskId, "REVIEW", "OK", "REWRITTEN", 0);
+                    }
+                }
+
                 List<String> citedSlots = citedSlots(out.html());
                 SectionMemory memory = MemoryCompressor.compress(cp.chapter(), out.html(),
                         out.memory(), citedSlots);
                 db.insertSection(new SectionRow(Json.id(), taskId, i, cp.chapter(),
                         out.html(), memory.toJson(), out.inputTokens(), out.outputTokens()));
+                db.markSectionReview(taskId, i, rewritten);
                 memories.add(memory);
             }
 
@@ -221,9 +288,10 @@ public class GenerateService {
             db.setTaskOutput(taskId, out.toString());
             db.setTaskPlan(taskId, planJson(finalPlan, warnings, null));
             db.setTaskTokensUsed(taskId, db.totalTokens(taskId).total());
-            db.setTaskStatus(taskId, "DONE", null);
-            log.info("任务完成 {}，章节 {}，LLM 章节 {}，warning {}",
-                    taskId, plan.chapters().size(), llmSections, warnings.size());
+            String finalStatus = partial ? "PARTIAL" : "DONE";
+            db.setTaskStatus(taskId, finalStatus, null);
+            log.info("任务完成 {}，状态 {}，章节 {}，LLM 章节 {}，warning {}",
+                    taskId, finalStatus, plan.chapters().size(), llmSections, warnings.size());
         } catch (Exception e) {
             log.error("生成任务失败 {}", taskId, e);
             db.setTaskStatus(taskId, "FAILED", e.getMessage() == null ? e.toString() : e.getMessage());
@@ -241,18 +309,114 @@ public class GenerateService {
         return chunks;
     }
 
+    // ---------------- Reviewer ----------------
+
+    private List<ReviewFinding> llmReview(String ownerId, String taskId, String chapter, String html,
+                                          Map<String, String> slotToChunk) {
+        if (!reviewLlmEnabled()) {
+            return List.of();
+        }
+        try {
+            List<ReviewFinding> findings = llmReviewer.review(ownerId, taskId, chapter, html,
+                    slotToChunk, db::getChunk, db::getDocument,
+                    props.review().contextChars(), severeRules());
+            db.insertTaskEvent(taskId, "REVIEW", "OK", "LLM_REVIEWED", 0);
+            return findings;
+        } catch (Exception e) {
+            log.warn("章节「{}」LLM 复核失败，跳过复核：{}", chapter, e.toString());
+            db.insertTaskEvent(taskId, "REVIEW", "WARN",
+                    "LLM_REVIEW_FAILED: " + abbreviate(e.getMessage()), 0);
+            return List.of();
+        }
+    }
+
+    private boolean reviewLlmEnabled() {
+        return props.review() != null && props.review().llmEnabled()
+                && llmReviewer != null && llmReviewer.available();
+    }
+
+    private Set<String> severeRules() {
+        String raw = props.review() == null ? null : props.review().llmSevereRules();
+        Set<String> rules = new HashSet<>();
+        if (raw != null) {
+            for (String part : raw.split(",")) {
+                String value = part.strip().toUpperCase(Locale.ROOT);
+                if (!value.isEmpty()) {
+                    rules.add(value);
+                }
+            }
+        }
+        return rules;
+    }
+
+    private static boolean hasFatal(List<ReviewFinding> findings) {
+        return findings.stream().anyMatch(ReviewFinding::fatal);
+    }
+
+    private List<ReviewFindingRow> persistFindings(String taskId, String chapter,
+                                                   List<ReviewFinding> findings) {
+        if (findings.isEmpty()) {
+            return List.of();
+        }
+        return db.inTransaction(() -> {
+            List<ReviewFindingRow> rows = new ArrayList<>();
+            long now = System.currentTimeMillis();
+            for (ReviewFinding f : findings) {
+                ReviewFindingRow row = new ReviewFindingRow(Json.id(), taskId, chapter, f.rule(),
+                        f.severity(), f.slot(), f.message(), f.source(), false, now);
+                db.insertReviewFinding(row);
+                rows.add(row);
+            }
+            return rows;
+        });
+    }
+
+    /** 重写后只重跑规则质检，因此仅对 RULE 来源判定是否已消失；LLM 项保持未解决。 */
+    private void resolveDisappeared(List<ReviewFindingRow> firstRows, List<ReviewFinding> after) {
+        Set<String> live = after.stream().map(ReviewFinding::identity).collect(Collectors.toSet());
+        for (ReviewFindingRow row : firstRows) {
+            if (!ReviewFinding.RULE.equals(row.source())) {
+                continue;
+            }
+            if (!live.contains(rowIdentity(row))) {
+                db.resolveFinding(row.id());
+            }
+        }
+    }
+
+    private void persistNew(String taskId, String chapter, List<ReviewFinding> after,
+                            List<ReviewFindingRow> firstRows) {
+        Set<String> known = firstRows.stream()
+                .filter(row -> ReviewFinding.RULE.equals(row.source()))
+                .map(GenerateService::rowIdentity)
+                .collect(Collectors.toSet());
+        List<ReviewFinding> fresh = after.stream()
+                .filter(f -> !known.contains(f.identity()))
+                .toList();
+        persistFindings(taskId, chapter, fresh);
+    }
+
+    private static String rowIdentity(ReviewFindingRow row) {
+        return row.rule() + "|" + (row.slot() == null || row.slot().isBlank()
+                ? row.message() : row.slot());
+    }
+
+    private static String abbreviate(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() > 200 ? s.substring(0, 200) + "…" : s;
+    }
+
     // ---------------- Writer ----------------
 
-    private WriterOutput write(Course course, TaskRow task, String chapter, List<ChunkRow> chunks,
-                               String crossMemory, Map<String, DocumentRow> docs,
-                               List<String> warnings, CitationMap citations) {
+    private WriterOutput write(String ownerId, TaskRow task, String chapter,
+                               PromptBuilder.Prompt prompt, List<ChunkRow> chunks,
+                               Map<String, DocumentRow> docs, CitationMap citations,
+                               List<String> warnings) {
         if (llm.available()) {
             try {
-                PromptBuilder.Prompt prompt = promptBuilder.build(course, task.request(), chapter,
-                        task.depth() == null ? "standard" : task.depth(), task.needPractice(),
-                        false, chunks, docs, citations, crossMemory,
-                        "LOOKUP".equals(course.type()));
-                LlmClient.LlmResult result = llm.chat(task.id(), "Writer", chapter, "pro",
+                LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
                         prompt.system(), prompt.user(), true, props.write().maxOutputTokens());
                 WriterOutput parsed = parseWriter(result.content());
                 return new WriterOutput(sanitize(parsed.html()), parsed.memory(), parsed.citations(),
@@ -262,7 +426,32 @@ public class GenerateService {
                 warnings.add("章节「" + chapter + "」LLM 生成失败，已降级为离线摘要");
             }
         }
-        return offline(chapter, chunks, docs);
+        return offline(chapter, chunks, docs, citations);
+    }
+
+    /** 打回只追加"修正要求 + 致命问题清单"，不重发历史或其他章材料。 */
+    private WriterOutput rewrite(String ownerId, TaskRow task, String chapter,
+                                 PromptBuilder.Prompt prompt, List<ReviewFinding> findings,
+                                 List<String> warnings) {
+        StringBuilder fix = new StringBuilder();
+        fix.append("\n\n【修正要求】\n上一版存在下列致命问题，必须逐条修正，");
+        fix.append("并保持同样的 JSON 结构（html/memory/citations）：\n");
+        for (ReviewFinding f : findings) {
+            if (f.fatal()) {
+                fix.append("- ").append(f.rule()).append("：").append(f.message()).append("\n");
+            }
+        }
+        try {
+            LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
+                    prompt.system(), prompt.user() + fix, true, props.write().maxOutputTokens());
+            WriterOutput parsed = parseWriter(result.content());
+            return new WriterOutput(sanitize(parsed.html()), parsed.memory(), parsed.citations(),
+                    result.promptTokens(), result.completionTokens());
+        } catch (Exception e) {
+            log.warn("章节「{}」重写失败，保留首版：{}", chapter, e.toString());
+            warnings.add("章节「" + chapter + "」重写失败，保留首版内容");
+            return null;
+        }
     }
 
     private WriterOutput parseWriter(String content) {
@@ -281,15 +470,18 @@ public class GenerateService {
     }
 
     private WriterOutput offline(String chapter, List<ChunkRow> chunks,
-                                 Map<String, DocumentRow> docs) {
+                                 Map<String, DocumentRow> docs, CitationMap citations) {
         StringBuilder html = new StringBuilder();
         html.append("<h2>").append(esc(chapter)).append("</h2>");
         html.append("<p class=\"chapter-lead\">本章依据 ")
                 .append(chunks.size()).append(" 个材料片段整理，标注出处可回溯原文。</p>");
         List<String> titles = new ArrayList<>();
-        List<String> citations = new ArrayList<>();
-        for (int i = 0; i < chunks.size(); i++) {
-            ChunkRow c = chunks.get(i);
+        List<String> cited = new ArrayList<>();
+        for (ChunkRow c : chunks) {
+            String slot = citations.slot(c.id());
+            if (slot == null) {
+                continue;
+            }
             String title = firstLine(c.text());
             if (title.length() < 2) {
                 title = c.summary();
@@ -298,8 +490,7 @@ public class GenerateService {
                 title = title.substring(0, 60);
             }
             titles.add(title);
-            String slot = "S" + (i + 1);
-            citations.add(slot);
+            cited.add(slot);
             String priority = c.priority() == null ? "了解" : c.priority();
             html.append("\n<article class=\"topic\" data-priority=\"").append(priority).append("\">");
             html.append("\n<h3>").append(esc(title)).append("</h3>");
@@ -324,7 +515,7 @@ public class GenerateService {
         if (memory.length() > 150) {
             memory = memory.substring(0, 150);
         }
-        return new WriterOutput(html.toString(), memory, citations, 0, 0);
+        return new WriterOutput(html.toString(), memory, cited, 0, 0);
     }
 
     private static String badge(String priority) {
@@ -385,26 +576,6 @@ public class GenerateService {
             slots.add("S" + m.group(1));
         }
         return slots;
-    }
-
-    // ---------------- Reviewer（规则） ----------------
-
-    private List<String> reviewHtml(String chapter, String html, int materialCount) {
-        List<String> warnings = new ArrayList<>();
-        Matcher m = CITATION.matcher(html);
-        Set<Integer> used = new HashSet<>();
-        while (m.find()) {
-            used.add(Integer.parseInt(m.group(1)));
-        }
-        if (used.isEmpty()) {
-            warnings.add("章节「" + chapter + "」没有任何出处引用");
-        }
-        for (int idx : used) {
-            if (idx < 1 || idx > materialCount) {
-                warnings.add("章节「" + chapter + "」引用了不存在的材料 S" + idx);
-            }
-        }
-        return warnings;
     }
 
     // ---------------- 安全与转义 ----------------

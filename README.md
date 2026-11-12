@@ -17,8 +17,12 @@
 | 检索 | ✅ | SQLite FTS5 `trigram`，查询词少于 3 字自动回退 `LIKE`；按预算与优先级打包 |
 | 生成 | ✅ | ScopeParser 解析章节范围/深度/是否出题 → Planner 预算 → Writer 逐章生成；每章压缩为结构化 `section_memory`，只把摘要带入下一章 |
 | 溯源 | ✅ | `CitationMap` 显式绑定槽位与 chunkId，重排/丢块/重试后零错位；未映射引用显示「来源缺失」 |
-| Reviewer | ✅（规则版） | 校验引用编号是否存在、是否来自本章材料；只标记不重写；提供 `/review` 接口 |
-| token 看板 | ✅ | 记录 `prompt_tokens` / `prompt_cache_hit_tokens` / `completion_tokens`、耗时；按 agent/章节聚合，对比双口径基线并计算节省率 |
+| Reviewer | ✅ | 规则质检 R1–R6 落库（`review_finding`）；有 Key 时逐章 LLM 复核（只标记不改写）；仅致命项打回一次，重写后只重跑规则质检，失败不影响任务成功 |
+| 用户与认证 | ✅ | 邀请码注册、PBKDF2-HMAC-SHA256 加盐哈希、服务端会话 Cookie（HttpOnly + SameSite=Lax）、登录失败锁定、停用即时生效；课程/任务/指南/片段全部做归属校验，越权返回 404 |
+| 邀请码 | ✅ | 8 位 `A-Z0-9`（必含字母与数字）、全局唯一、`UNUSED/USED/DISABLED/EXPIRED` 状态机、一次性兑换、奖励日额度可累加、无效码统一文案 |
+| 额度与看板 | ✅ | `agent_trace.user_id` + `user_daily_usage` 同事务累加；有效日额度 = 基础额度 + 邀请码奖励；单任务预算熔断置 `PARTIAL`；额度不足返回 429 |
+| 管理后台 | ✅ | 用户列表/详情（脱敏）、重置当日用量、设置基础额度、停用/启用、批量发码/停用码、审计日志 |
+| token 看板 | ✅ | 记录 `prompt_tokens` / `prompt_cache_hit_tokens` / `completion_tokens`、耗时；按 agent/章节聚合，对比双口径基线并计算节省率；新增 `userId`/`remaining` |
 | 离线降级 | ✅ | 未配置 API Key 时使用抽取式生成与规则索引，整条链路仍可演示 |
 | 部署 | ✅ | Dockerfile、docker-compose、`.env.example`、`install.sh` 一键安装 |
 
@@ -73,14 +77,35 @@ docker compose up -d --build
 | `EXAMHELPER_LLM_MAX_RETRIES` | `3` | 429/5xx 指数退避重试次数 |
 | `EXAMHELPER_INDEX_BATCH` | `20` | 每批索引块数 |
 | `EXAMHELPER_PLAN_BUDGET` | `4000` | 每章材料 token 预算 |
-| `EXAMHELPER_REVIEW_MAX_REWRITE` | `1` | 保留配置，当前规则版不重写 |
-| `EXAMHELPER_QUOTA_ENABLED` | `false` | 额度开关（预留） |
+| `EXAMHELPER_REVIEW_LLM` | `true` | 有 Key 时逐章 LLM 复核；置 `false` 只跑规则 |
+| `EXAMHELPER_REVIEW_MAX_REWRITE` | `1` | 致命问题打回上限（任务级） |
+| `EXAMHELPER_REVIEW_CONTEXT_CHARS` | `400` | 复核时每条被引材料送入的摘录长度 |
+| `EXAMHELPER_REVIEW_SEVERE_RULES` | 空 | 需从 WARNING 升级为 FATAL 的 LLM 规则，逗号分隔 |
+| `EXAMHELPER_QUOTA_ENABLED` | `true` | 额度开关；关闭时只计量不拦截 |
+| `EXAMHELPER_DAILY_TOKEN_LIMIT` | `200000` | 用户未单独设置时的默认日额度 |
+| `EXAMHELPER_TASK_TOKEN_BUDGET` | `120000` | 单任务预算，超限任务置 `PARTIAL` |
+| `EXAMHELPER_QUOTA_MIN_REQUIRED` | `200` | 创建任务/索引前的最小剩余额度 |
+| `EXAMHELPER_AUTH_ENABLED` | `true` | 鉴权开关；关闭后退化为匿名访问（仅本地冒烟） |
+| `EXAMHELPER_ADMIN_USERNAME` | `admin` | 管理员用户名 |
+| `EXAMHELPER_ADMIN_PASSWORD` | 空 | 管理员初始密码；为空则不创建管理员 |
+| `EXAMHELPER_SESSION_TTL_HOURS` | `168` | 会话有效期 |
+| `EXAMHELPER_PBKDF2_ITERATIONS` | `120000` | 密码哈希迭代次数（最低 10 万） |
+| `EXAMHELPER_CSRF_ENABLED` | `true` | 写接口要求 `X-Requested-With: XMLHttpRequest` |
+| `EXAMHELPER_INVITE_BONUS_TOKENS` | `50000` | 发码未指定奖励时的默认日额度 |
+| `EXAMHELPER_INVITE_REQUIRED` | `true` | 注册是否必须携带邀请码 |
 
 ## API 概览
 
 ```
 GET    /api/health                        # 运行模式、模型与关键配置
-GET    /api/import-roots                  # 可导入的服务器目录
+POST   /api/auth/register                 # 邀请码注册，成功后直接下发会话
+POST   /api/auth/login                    # 登录，下发 EH_SESSION Cookie
+POST   /api/auth/logout                   # 登出当前会话
+POST   /api/auth/logout-all               # 撤销该用户全部会话
+GET    /api/auth/me                       # 当前用户公开信息
+GET    /api/me/quota                      # 今日额度、已用、剩余
+POST   /api/invites/redeem                # 已登录用户兑换邀请码增加日额度
+GET    /api/import-roots                  # 可导入的服务器目录（仅管理员）
 GET    /api/courses                       # 课程列表
 POST   /api/courses                       # {name, type}
 DELETE /api/courses/{id}
@@ -101,10 +126,22 @@ GET    /api/courses/{id}/tasks
 GET    /api/courses/{id}/dashboard?basis=CLEAN|RAW
 GET    /api/tasks/{id}                    # 状态、章节、token、计划、质检提示
 GET    /api/tasks/{id}/tokens?basis=...
-GET    /api/tasks/{id}/review
+GET    /api/tasks/{id}/review             # summary{fatal,warning,rewritten,llmReviewed} + findings[]
 GET    /api/tasks/{id}/guide              # 自包含 HTML 复习指南
 GET    /api/chunks/{id}
+GET    /api/admin/users                   # 用户列表（分页/搜索/状态过滤）
+GET    /api/admin/users/{id}              # 用户详情（脱敏）
+POST   /api/admin/users/{id}/quota/reset  # 重置指定日期用量计数
+PUT    /api/admin/users/{id}/budget       # 设置基础日额度
+PATCH  /api/admin/users/{id}/status       # 停用/启用
+GET    /api/admin/invites                 # 邀请码列表
+POST   /api/admin/invites                 # 批量生成邀请码（明文仅返回一次）
+PATCH  /api/admin/invites/{code}          # 停用邀请码
+GET    /api/admin/audit                   # 审计日志
 ```
+
+> 除 `/api/health`、`/api/auth/login`、`/api/auth/register` 外，所有接口都需要有效会话；
+> 写接口还需 `X-Requested-With: XMLHttpRequest`。管理员接口在服务端校验角色，前端隐藏菜单不作为安全边界。
 
 ## 测试
 
@@ -115,20 +152,29 @@ mvn test
 - `ExtractionTest`：PPTX 按张、PDF 按页、DOCX 段落与表格、白名单。
 - `CleanerTest`：页眉页脚、数字碎片、页码变体、目录页、近似重复页。
 - `KnowledgeMapTest`：子目录归章、文件名归章、跳过/低文本过滤。
-- `SchemaMigrationTest`：v1→v2 迁移、备份、回填 `loc_kind`、幂等。
+- `SchemaMigrationTest`：v1→v3 迁移、备份、回填 `loc_kind`、质检与用户体系表/列、幂等。
 - `ScopeParserTest`：章节序号、章节名、前 n 章、区间、全部、出题、深度。
 - `CitationMapTest` / `GuideCitationTest`：槽位映射、计划重排后出处不错位、未映射显示来源缺失。
 - `MemoryCompressorTest` / `PromptBuilderTest`：记忆配额、固定前缀一致、材料不跨章混入。
 - `TokenMathTest`：合计、缓存命中率、节省率与除零。
+- `ReviewRuleSetTest`：R1–R6 的致命/警告分级与触发条件。
+- `ReviewRewriteTest`：未映射槽位 → 致命 → LLM 复核 → 重写一次 → 复检并把已消失项标记 resolved，任务仍 `DONE`。
+- `ReviewLlmTest` / `ReviewLlmDisabledTest`：复核 500 降级为 `task_event` 且任务成功；关闭复核时零 Reviewer 调用。
+- `InviteCodeTest`：生成 1000 个码的格式、唯一性与去重。
+- `AuthFlowTest`：401、注册登录与 Cookie 属性、邀请码一次性、失败锁定、越权 404、管理员可见 legacy、登出失效。
+- `AdminFlowTest`：越权 403、用户列表脱敏、改额、停用、发码、重置与审计。
+- `QuotaFlowTest`：真实 usage 与看板/额度一致、单任务预算熔断 `PARTIAL`、额度不足 429。
+- `CsrfTest`：无 `X-Requested-With` 的写请求被拒。
 - `EndToEndSmokeTest`：建课 → 上传 zip → 解析 → 离线生成 → 校验指南出处。
 
-当前共 **36** 个用例通过。
+当前共 **61** 个用例通过。
 
 ## 原型边界
 
 - 不做 OCR：扫描版 PDF 只标记「需 OCR」，不提取文字。
 - 块索引的 LLM 路径有 stub 测试底座，但未接真实 Key 实测；离线路径完整可用。
-- Reviewer 目前为规则版：只检查引用编号，不调用 LLM 复核，不自动打回重写。
-- 邀请码与每日额度、真实用户反馈、PPT/视频尚未实现。
+- Reviewer 已完成规则 + LLM 双通道与单次打回：LLM 结论默认只标记（WARNING），需要时可配置升级为致命；复核失败只记事件，不影响任务成功。
+- 用户体系已完成注册登录、邀请码、管理员与额度双闸门；未做邮箱/短信验证、找回密码、第三方登录、多租户与细粒度 RBAC。
+- 登录/兑换的应用内 IP 级限流尚未实现（用户名连续失败锁定已生效）；审计日志只写与分页查询，未做导出/告警。
 - 知识地图展示与索引进度已接入前端；取消/重试、时间线等运维功能待补。
 - 离线模式是抽取式摘要，仅用于保证演示链路可跑，效果不等同于真实 LLM 生成。

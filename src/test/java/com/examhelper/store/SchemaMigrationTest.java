@@ -12,20 +12,20 @@ import java.sql.Statement;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** v1 → v2 迁移：旧库可升级、列与索引齐全、重复执行幂等。 */
+/** v1 → v3 迁移：旧库可升级、列与索引齐全、重复执行幂等。 */
 class SchemaMigrationTest {
 
     @TempDir
     Path dir;
 
     @Test
-    void migratesV1ToV2AndBackfillsLocKind() throws Exception {
+    void migratesV1ToV3AndBackfillsLocKind() throws Exception {
         Path dbFile = dir.resolve("examhelper.db");
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
             createV1(conn);
             SchemaMigrator.migrate(conn, dbFile);
 
-            assertEquals(2, userVersion(conn), "迁移后版本应为 2");
+            assertEquals(3, userVersion(conn), "迁移后版本应为 3");
             assertTrue(hasColumn(conn, "document", "header_footer_lines"));
             assertTrue(hasColumn(conn, "document", "duplicate_pages"));
             assertTrue(hasColumn(conn, "chunk", "loc_kind"));
@@ -37,8 +37,24 @@ class SchemaMigrationTest {
             assertTrue(tableExists(conn, "review_finding"));
             assertTrue(tableExists(conn, "baseline"));
 
+            // v3：质检与用户体系
+            assertTrue(hasColumn(conn, "review_finding", "source"));
+            assertTrue(hasColumn(conn, "task", "rewrite_count"));
+            assertTrue(hasColumn(conn, "section", "reviewed"));
+            assertTrue(hasColumn(conn, "section", "rewritten"));
+            assertTrue(hasColumn(conn, "course", "user_id"));
+            assertTrue(hasColumn(conn, "task", "user_id"));
+            assertTrue(hasColumn(conn, "agent_trace", "user_id"));
+            assertTrue(hasColumn(conn, "invite", "bonus_tokens"));
+            assertTrue(hasColumn(conn, "invite", "status"));
+            assertTrue(hasColumn(conn, "invite", "expires_at"));
+            assertTrue(tableExists(conn, "user"));
+            assertTrue(tableExists(conn, "session"));
+            assertTrue(tableExists(conn, "user_daily_usage"));
+            assertTrue(tableExists(conn, "admin_audit"));
+
             SchemaMigrator.migrate(conn, dbFile);
-            assertEquals(2, userVersion(conn), "重复迁移应幂等");
+            assertEquals(3, userVersion(conn), "重复迁移应幂等");
         }
         assertTrue(Files.exists(dir.resolve("examhelper.db.bak.0")), "迁移前应备份 v1 库");
     }

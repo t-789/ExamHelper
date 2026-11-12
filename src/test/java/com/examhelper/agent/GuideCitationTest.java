@@ -77,9 +77,11 @@ class GuideCitationTest {
                 new ExamHelperProperties.Plan(4000, "standard", 30),
                 new ExamHelperProperties.Retrieve(8),
                 new ExamHelperProperties.Write(3000, 12000),
-                new ExamHelperProperties.Review(false, 1, 400),
-                new ExamHelperProperties.Quota(false, 200000, 1000000),
-                new ExamHelperProperties.Baseline(0.7, 0.7));
+                new ExamHelperProperties.Review(false, 1, 400, ""),
+                new ExamHelperProperties.Quota(false, 200000, 1000000, 200),
+                new ExamHelperProperties.Baseline(0.7, 0.7),
+                new ExamHelperProperties.Auth(false, 168, 5, 15, "admin", "", 120000, false, true),
+                new ExamHelperProperties.Invite(8, 50000L, 50, false));
     }
 
     private static DocumentRow doc(String id) {

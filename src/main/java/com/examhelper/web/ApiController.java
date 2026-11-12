@@ -10,13 +10,12 @@ import com.examhelper.index.KnowledgeMapBuilder;
 import com.examhelper.ingest.IngestService;
 import com.examhelper.llm.LlmClient;
 import com.examhelper.model.Models.ChunkRow;
-import com.examhelper.model.Models.KnowledgeMapRow;
 import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
+import com.examhelper.model.Models.KnowledgeMapRow;
 import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
-import com.examhelper.model.Models.TokenTotal;
-import com.examhelper.model.Models.TraceRow;
+import com.examhelper.model.Models.UserRow;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -58,11 +57,13 @@ public class ApiController {
     private final KnowledgeMapBuilder mapBuilder;
     private final ExamBlueprintBuilder blueprintBuilder;
     private final TokenMeter tokenMeter;
+    private final CurrentUser currentUser;
 
     public ApiController(Db db, IngestService ingest, GenerateService generate,
                          LlmClient llm, ExamHelperProperties props,
                          IndexService indexService, KnowledgeMapBuilder mapBuilder,
-                         ExamBlueprintBuilder blueprintBuilder, TokenMeter tokenMeter) {
+                         ExamBlueprintBuilder blueprintBuilder, TokenMeter tokenMeter,
+                         CurrentUser currentUser) {
         this.tokenMeter = tokenMeter;
         this.db = db;
         this.ingest = ingest;
@@ -72,6 +73,7 @@ public class ApiController {
         this.indexService = indexService;
         this.mapBuilder = mapBuilder;
         this.blueprintBuilder = blueprintBuilder;
+        this.currentUser = currentUser;
     }
 
     // ---------------- 基础 ----------------
@@ -88,12 +90,14 @@ public class ApiController {
         resp.put("indexConcurrency", props.index().concurrency());
         resp.put("reviewMaxRewrite", props.review().maxRewrite());
         resp.put("quotaEnabled", props.quota().enabled());
+        resp.put("authEnabled", authEnabled());
         return resp;
     }
 
-    /** 演示用：列出允许导入的服务器目录及其一级子目录 */
+    /** 演示用：列出允许导入的服务器目录及其一级子目录（仅管理员）。 */
     @GetMapping("/import-roots")
     public Map<String, Object> importRoots() {
+        requireAdmin();
         List<Map<String, Object>> roots = new ArrayList<>();
         for (Path root : ingest.importRoots()) {
             if (!Files.isDirectory(root)) {
@@ -124,8 +128,11 @@ public class ApiController {
 
     @GetMapping("/courses")
     public List<Map<String, Object>> courses() {
+        List<Course> source = authEnabled() && !currentUser.isAdmin()
+                ? db.listCoursesByOwner(currentUser.id())
+                : db.listCourses();
         List<Map<String, Object>> list = new ArrayList<>();
-        for (Course c : db.listCourses()) {
+        for (Course c : source) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("course", c);
             item.put("documentCount", db.listDocuments(c.id()).size());
@@ -148,23 +155,26 @@ public class ApiController {
             throw new IllegalArgumentException("课程类型必须是 HARD / PASS / LOOKUP");
         }
         Course course = new Course(Json.id(), name, type, System.currentTimeMillis());
-        db.insertCourse(course);
+        db.insertCourse(course, authEnabled() ? currentUser.id() : null);
         return course;
     }
 
     @DeleteMapping("/courses/{id}")
     public Map<String, Object> deleteCourse(@PathVariable String id) {
+        requireCourse(id);
         db.deleteCourse(id);
         return Map.of("deleted", true);
     }
 
     @GetMapping("/courses/{id}/documents")
     public List<DocumentRow> documents(@PathVariable String id) {
+        requireCourse(id);
         return db.listDocuments(id);
     }
 
     @GetMapping("/courses/{id}/import-status")
     public IngestService.ImportState importStatus(@PathVariable String id) {
+        requireCourse(id);
         return ingest.stateOf(id);
     }
 
@@ -172,6 +182,7 @@ public class ApiController {
     public Map<String, Object> importDirectory(@PathVariable String id,
                                                @RequestBody Map<String, String> body) {
         requireCourse(id);
+        requireAdmin();
         String path = body.getOrDefault("path", "").strip();
         if (path.isEmpty()) {
             throw new IllegalArgumentException("缺少目录路径");
@@ -326,6 +337,7 @@ public class ApiController {
 
     @GetMapping("/courses/{id}/tasks")
     public List<Map<String, Object>> tasks(@PathVariable String id) {
+        requireCourse(id);
         List<Map<String, Object>> list = new ArrayList<>();
         for (TaskRow t : db.listTasks(id)) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -339,10 +351,7 @@ public class ApiController {
 
     @GetMapping("/tasks/{id}")
     public Map<String, Object> task(@PathVariable String id) {
-        TaskRow task = db.getTask(id);
-        if (task == null) {
-            throw new IllegalArgumentException("任务不存在");
-        }
+        TaskRow task = requireTask(id);
         List<SectionRow> sections = db.listSections(id);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("task", task);
@@ -375,8 +384,9 @@ public class ApiController {
     public Map<String, Object> chunk(@PathVariable String id) {
         ChunkRow chunk = db.getChunk(id);
         if (chunk == null) {
-            throw new IllegalArgumentException("片段不存在");
+            throw ApiException.notFound("片段不存在");
         }
+        requireCourse(chunk.courseId());
         DocumentRow doc = db.getDocument(chunk.documentId());
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("chunk", chunk);
@@ -387,62 +397,87 @@ public class ApiController {
     @GetMapping("/tasks/{id}/tokens")
     public Map<String, Object> taskTokens(@PathVariable String id,
                                           @RequestParam(defaultValue = "CLEAN") String basis) {
+        requireTask(id);
         return tokenMeter.taskTokens(id, basis);
     }
 
     @GetMapping("/courses/{id}/dashboard")
     public Map<String, Object> dashboard(@PathVariable String id,
                                          @RequestParam(defaultValue = "CLEAN") String basis) {
+        requireCourse(id);
         return tokenMeter.dashboard(id, basis);
     }
 
     @GetMapping("/tasks/{id}/review")
     public Map<String, Object> review(@PathVariable String id) {
-        TaskRow task = db.getTask(id);
-        if (task == null) {
-            throw new IllegalArgumentException("任务不存在");
-        }
+        requireTask(id);
         List<Map<String, Object>> findings = new ArrayList<>();
+        List<String> legacyWarnings = new ArrayList<>();
         int fatal = 0;
         int warning = 0;
-        String planJson = db.getTaskPlan(id);
-        if (planJson != null && !planJson.isBlank()) {
-            try {
-                JsonNode warnings = Json.MAPPER.readTree(planJson).path("warnings");
-                for (JsonNode w : warnings) {
-                    String message = w.asText();
-                    String rule = message.contains("不存在") ? "R2" : "R1";
-                    boolean isFatal = "R2".equals(rule);
-                    Map<String, Object> finding = new LinkedHashMap<>();
-                    finding.put("rule", rule);
-                    finding.put("severity", isFatal ? "FATAL" : "WARNING");
-                    finding.put("message", message);
-                    finding.put("resolved", false);
-                    findings.add(finding);
-                    if (isFatal) {
+        List<com.examhelper.model.Models.ReviewFindingRow> rows = db.listReviewFindings(id);
+        if (rows.isEmpty()) {
+            // 旧任务没有落表，按 plan_json.warnings 投影，保持字段兼容
+            for (String message : planWarnings(id)) {
+                String rule = message.contains("不存在") ? "R2" : "R1";
+                boolean isFatal = "R2".equals(rule);
+                Map<String, Object> finding = new LinkedHashMap<>();
+                finding.put("id", null);
+                finding.put("chapter", null);
+                finding.put("rule", rule);
+                finding.put("severity", isFatal ? "FATAL" : "WARNING");
+                finding.put("slot", null);
+                finding.put("message", message);
+                finding.put("source", "RULE");
+                finding.put("resolved", 0);
+                findings.add(finding);
+                legacyWarnings.add(message);
+                if (isFatal) {
+                    fatal++;
+                } else {
+                    warning++;
+                }
+            }
+        } else {
+            for (com.examhelper.model.Models.ReviewFindingRow row : rows) {
+                Map<String, Object> finding = new LinkedHashMap<>();
+                finding.put("id", row.id());
+                finding.put("chapter", row.chapter());
+                finding.put("rule", row.rule());
+                finding.put("severity", row.severity());
+                finding.put("slot", row.slot());
+                finding.put("message", row.message());
+                finding.put("source", row.source());
+                finding.put("resolved", row.resolved() ? 1 : 0);
+                findings.add(finding);
+                legacyWarnings.add(row.message());
+                if (!row.resolved()) {
+                    if ("FATAL".equals(row.severity())) {
                         fatal++;
                     } else {
                         warning++;
                     }
                 }
-            } catch (Exception ignored) {
-                // 计划损坏时返回空结果
             }
         }
+        boolean llmReviewed = db.listTaskEvents(id).stream()
+                .anyMatch(e -> "LLM_REVIEWED".equals(e.message()));
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("fatal", fatal);
         summary.put("warning", warning);
-        summary.put("rewritten", 0);
+        summary.put("rewritten", db.getTaskRewriteCount(id));
+        summary.put("llmReviewed", llmReviewed);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("summary", summary);
         resp.put("findings", findings);
+        resp.put("warnings", legacyWarnings);
         return resp;
     }
 
     @GetMapping("/tasks/{id}/guide")
     public ResponseEntity<Resource> guide(@PathVariable String id) {
-        TaskRow task = db.getTask(id);
-        if (task == null || task.outputPath() == null) {
+        TaskRow task = requireTask(id);
+        if (task.outputPath() == null) {
             throw new IllegalArgumentException("指南尚未生成完成");
         }
         Path path = Path.of(task.outputPath());
@@ -455,9 +490,62 @@ public class ApiController {
                 .body(new FileSystemResource(path));
     }
 
-    private void requireCourse(String id) {
-        if (db.getCourse(id) == null) {
-            throw new IllegalArgumentException("课程不存在");
+    private List<String> planWarnings(String taskId) {
+        List<String> warnings = new ArrayList<>();
+        String planJson = db.getTaskPlan(taskId);
+        if (planJson == null || planJson.isBlank()) {
+            return warnings;
         }
+        try {
+            JsonNode node = Json.MAPPER.readTree(planJson).path("warnings");
+            for (JsonNode w : node) {
+                warnings.add(w.asText());
+            }
+        } catch (Exception ignored) {
+            // 计划损坏时返回空结果
+        }
+        return warnings;
+    }
+
+    private boolean authEnabled() {
+        return props.auth() != null && props.auth().enabled();
+    }
+
+    private void requireAdmin() {
+        if (authEnabled() && !currentUser.isAdmin()) {
+            throw ApiException.forbidden("FORBIDDEN", "需要管理员权限");
+        }
+    }
+
+    private Course requireCourse(String id) {
+        Course course = db.getCourse(id);
+        if (course == null) {
+            throw ApiException.notFound("课程不存在");
+        }
+        if (!authEnabled()) {
+            return course;
+        }
+        UserRow user = currentUser.get();
+        if (user == null) {
+            throw ApiException.unauthorized("UNAUTHENTICATED", "未登录或会话已失效");
+        }
+        if ("ADMIN".equals(user.role())) {
+            return course;
+        }
+        String owner = db.getCourseOwner(id);
+        if (owner == null || !owner.equals(user.id())) {
+            // 越权与不存在返回同一结果，避免枚举
+            throw ApiException.notFound("课程不存在");
+        }
+        return course;
+    }
+
+    private TaskRow requireTask(String id) {
+        TaskRow task = db.getTask(id);
+        if (task == null) {
+            throw ApiException.notFound("任务不存在");
+        }
+        requireCourse(task.courseId());
+        return task;
     }
 }

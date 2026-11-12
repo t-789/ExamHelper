@@ -2,7 +2,8 @@ const app = document.getElementById('app');
 const modeEl = document.getElementById('mode');
 
 let pollTimer = null;
-let runtime = { llmAvailable: false, mode: 'offline' };
+let runtime = { llmAvailable: false, mode: 'offline', authEnabled: true };
+let currentUser = null;
 
 const STATUS = {
   OK: ['已解析', 'ok'],
@@ -16,6 +17,7 @@ const TASK_STATUS = {
   PENDING: '排队中',
   RUNNING: '生成中',
   DONE: '已完成',
+  PARTIAL: '部分完成（额度或预算用尽）',
   FAILED: '失败'
 };
 
@@ -59,12 +61,24 @@ function schedule(fn, ms) {
 }
 
 async function api(path, options) {
-  const res = await fetch(path, options);
+  const opts = options ? { ...options } : {};
+  const method = (opts.method || 'GET').toUpperCase();
+  if (method !== 'GET') {
+    opts.headers = Object.assign({ 'X-Requested-With': 'XMLHttpRequest' }, opts.headers || {});
+  }
+  const res = await fetch(path, opts);
   const type = res.headers.get('content-type') || '';
   const data = type.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
-    const msg = data && data.error ? data.error : `请求失败（${res.status}）`;
-    throw new Error(msg);
+    const err = new Error(data && data.error ? data.error : `请求失败（${res.status}）`);
+    err.status = res.status;
+    err.code = data && data.code;
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      currentUser = null;
+      renderUserBox();
+      renderAuth();
+    }
+    throw err;
   }
   return data;
 }
@@ -102,6 +116,8 @@ function route() {
     renderCourse(parts[1]).catch(showFatal);
   } else if (parts[0] === 'task' && parts[1]) {
     loadTask(parts[1], true);
+  } else if (parts[0] === 'admin') {
+    renderAdmin().catch(showFatal);
   } else {
     renderHome().catch(showFatal);
   }
@@ -115,15 +131,150 @@ async function init() {
   try {
     runtime = await api('/api/health');
   } catch (e) {
-    runtime = { llmAvailable: false, mode: 'offline', modelPro: '-' };
+    runtime = { llmAvailable: false, mode: 'offline', authEnabled: true, modelPro: '-' };
   }
+  updateMode();
+  window.addEventListener('hashchange', route);
+  if (runtime.authEnabled === false) {
+    currentUser = null;
+    renderUserBox();
+    route();
+    return;
+  }
+  try {
+    const me = await api('/api/auth/me');
+    currentUser = me.user;
+  } catch (e) {
+    currentUser = null;
+  }
+  renderUserBox();
+  if (currentUser) {
+    route();
+  } else {
+    renderAuth();
+  }
+}
+
+function updateMode() {
   const online = runtime.llmAvailable;
   modeEl.textContent = online
-    ? `在线模式 · ${runtime.modelPro}`
+    ? `在线模式 · ${runtime.modelPro || '-'}`
     : '离线模式 · 规则抽取（未配置 API Key）';
   modeEl.className = 'mode ' + (online ? 'online' : 'offline');
-  window.addEventListener('hashchange', route);
-  route();
+}
+
+function renderUserBox() {
+  const box = document.getElementById('user-box');
+  if (!box) return;
+  if (!currentUser) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `
+    ${currentUser.role === 'ADMIN' ? '<a class="small" href="#/admin">管理后台</a>' : ''}
+    <span class="small muted">${esc(currentUser.displayName || currentUser.username)}
+      ${currentUser.role === 'ADMIN' ? '<span class="badge run">管理员</span>' : ''}</span>
+    <button class="small" id="logout-btn">退出</button>`;
+  const btn = document.getElementById('logout-btn');
+  if (btn) {
+    btn.addEventListener('click', async () => {
+      try {
+        await api('/api/auth/logout', { method: 'POST' });
+      } catch (e) {
+        // 会话可能已失效，忽略
+      }
+      currentUser = null;
+      renderUserBox();
+      renderAuth();
+    });
+  }
+}
+
+// ---------------- 登录 / 注册 ----------------
+
+function renderAuth() {
+  clearTimeout(pollTimer);
+  app.innerHTML = `
+    <div class="auth-wrap">
+      <section class="card auth-card">
+        <h1 style="margin-top:0">ExamHelper</h1>
+        <p class="muted small">上传课程资料，按章生成带原文出处的复习指南。</p>
+        <div class="auth-tabs">
+          <button id="tab-login" class="active">登录</button>
+          <button id="tab-register">注册</button>
+        </div>
+        <div id="auth-form"></div>
+      </section>
+    </div>`;
+  document.getElementById('tab-login').addEventListener('click', () => authForm('login'));
+  document.getElementById('tab-register').addEventListener('click', () => authForm('register'));
+  authForm('login');
+}
+
+function authForm(kind) {
+  document.querySelectorAll('.auth-tabs button').forEach(b => b.classList.remove('active'));
+  document.getElementById(kind === 'login' ? 'tab-login' : 'tab-register').classList.add('active');
+  const host = document.getElementById('auth-form');
+  if (kind === 'login') {
+    host.innerHTML = `
+      <label class="small muted" for="auth-username">用户名</label>
+      <input id="auth-username" type="text" autocomplete="username" style="margin:6px 0 12px">
+      <label class="small muted" for="auth-password">密码</label>
+      <input id="auth-password" type="password" autocomplete="current-password" style="margin:6px 0 12px">
+      <button class="primary" id="auth-submit" style="width:100%">登录</button>
+      <p class="small muted" style="margin-bottom:0">没有账号？点击右上角「注册」，需要管理员发放的邀请码。</p>`;
+  } else {
+    host.innerHTML = `
+      <label class="small muted" for="auth-username">用户名</label>
+      <input id="auth-username" type="text" autocomplete="username"
+        placeholder="4–32 位字母、数字或下划线" style="margin:6px 0 12px">
+      <label class="small muted" for="auth-display">昵称（可选）</label>
+      <input id="auth-display" type="text" style="margin:6px 0 12px">
+      <label class="small muted" for="auth-password">密码</label>
+      <input id="auth-password" type="password" autocomplete="new-password"
+        placeholder="至少 8 位，含字母和数字" style="margin:6px 0 12px">
+      <label class="small muted" for="auth-invite">邀请码</label>
+      <input id="auth-invite" type="text" placeholder="8 位，例如 A7K2M9QX"
+        style="margin:6px 0 12px;text-transform:uppercase">
+      <button class="primary" id="auth-submit" style="width:100%">注册并登录</button>`;
+  }
+  document.getElementById('auth-submit').addEventListener('click', () => submitAuth(kind));
+}
+
+async function submitAuth(kind) {
+  const btn = document.getElementById('auth-submit');
+  const username = document.getElementById('auth-username').value.trim();
+  const password = document.getElementById('auth-password').value;
+  if (!username || !password) {
+    toast('请填写用户名和密码');
+    return;
+  }
+  const body = kind === 'login'
+    ? { username, password }
+    : {
+        username,
+        password,
+        displayName: document.getElementById('auth-display').value.trim(),
+        inviteCode: document.getElementById('auth-invite').value.trim().toUpperCase()
+      };
+  btn.disabled = true;
+  btn.textContent = kind === 'login' ? '登录中…' : '注册中…';
+  try {
+    const resp = await api(`/api/auth/${kind}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    currentUser = resp.user;
+    renderUserBox();
+    location.hash = '#/';
+    route();
+    toast(kind === 'login' ? '已登录' : '注册成功');
+  } catch (e) {
+    toast(e.message);
+    btn.disabled = false;
+    btn.textContent = kind === 'login' ? '登录' : '注册并登录';
+  }
 }
 
 // ---------------- 课程列表 ----------------
@@ -151,8 +302,9 @@ async function renderHome() {
         ${list.length ? `<div class="course-list">${items}</div>`
           : '<p class="muted">还没有课程。先在右侧创建一门课，再导入老师下发的资料。</p>'}
         <p class="small muted" style="margin-top:14px">
-          下载课件后可以直接上传 zip；本地演示也可以从服务器目录导入
-          <span class="mono">资料样例</span>。
+          ${currentUser && currentUser.role === 'ADMIN'
+            ? '下载课件后可以直接上传 zip；管理员也可以从服务器目录导入 <span class="mono">资料样例</span>。'
+            : '下载课件后直接上传 zip 压缩包即可，系统会保留相对路径并自动跳过无关文件。'}
         </p>
       </section>
       <section class="card">
@@ -195,13 +347,14 @@ async function renderHome() {
 // ---------------- 课程详情 ----------------
 
 async function renderCourse(id) {
+  const isAdmin = !!(currentUser && currentUser.role === 'ADMIN');
   const [courseResp, docs, map, stats, tasks, roots, importState, indexState, km] = await Promise.all([
     api(`/api/courses`).then(list => list.find(x => x.course.id === id)?.course),
     api(`/api/courses/${id}/documents`),
     api(`/api/courses/${id}/map`),
     api(`/api/courses/${id}/stats`),
     api(`/api/courses/${id}/tasks`),
-    api('/api/import-roots'),
+    isAdmin ? api('/api/import-roots').catch(() => ({ roots: [] })) : Promise.resolve({ roots: [] }),
     api(`/api/courses/${id}/import-status`),
     api(`/api/courses/${id}/index-status`).catch(() => ({ status: 'IDLE', phase: 'IDLE' })),
     api(`/api/courses/${id}/knowledge-map`).catch(() => null)
@@ -262,7 +415,7 @@ async function renderCourse(id) {
         <div class="small muted">${shortTime(item.task.createdAt)} · ${item.sections} 章 ·
           ${fmt(item.tokens.promptTokens + item.tokens.completionTokens)} tokens</div>
       </div>
-      <span class="badge ${item.task.status === 'DONE' ? 'ok' : item.task.status === 'FAILED' ? 'err' : 'run'}">
+      <span class="badge ${item.task.status === 'DONE' ? 'ok' : item.task.status === 'PARTIAL' ? 'low' : item.task.status === 'FAILED' ? 'err' : 'run'}">
         ${TASK_STATUS[item.task.status] || item.task.status}
       </span>
     </a>`).join('');
@@ -290,6 +443,7 @@ async function renderCourse(id) {
       <div>
         <section class="card">
           <h2>导入资料</h2>
+          ${isAdmin ? `
           <div class="row" style="margin-bottom:10px">
             <select id="root-select" style="max-width:520px">
               ${rootOptions.join('') || '<option value="">未配置可导入目录</option>'}
@@ -300,7 +454,7 @@ async function renderCourse(id) {
             <input id="custom-path" type="text" placeholder="或手填允许范围内的绝对路径">
             <button id="import-custom">导入该路径</button>
           </div>
-          <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+          <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">` : ''}
           <div class="row">
             <input type="file" id="zip-file" accept=".zip" class="file-input">
             <button id="pick-zip">选择 zip 压缩包</button>
@@ -398,23 +552,29 @@ function bindCourseEvents(id) {
     }
   });
 
-  document.getElementById('import-dir').addEventListener('click', () => {
-    const path = document.getElementById('root-select').value;
-    if (!path) {
-      toast('没有可导入的服务器目录');
-      return;
-    }
-    startImport(id, path);
-  });
+  const importDirBtn = document.getElementById('import-dir');
+  if (importDirBtn) {
+    importDirBtn.addEventListener('click', () => {
+      const path = document.getElementById('root-select').value;
+      if (!path) {
+        toast('没有可导入的服务器目录');
+        return;
+      }
+      startImport(id, path);
+    });
+  }
 
-  document.getElementById('import-custom').addEventListener('click', () => {
-    const path = document.getElementById('custom-path').value.trim();
-    if (!path) {
-      toast('请填写路径');
-      return;
-    }
-    startImport(id, path);
-  });
+  const importCustomBtn = document.getElementById('import-custom');
+  if (importCustomBtn) {
+    importCustomBtn.addEventListener('click', () => {
+      const path = document.getElementById('custom-path').value.trim();
+      if (!path) {
+        toast('请填写路径');
+        return;
+      }
+      startImport(id, path);
+    });
+  }
 
   document.getElementById('pick-zip').addEventListener('click', () => zipInput.click());
 
@@ -585,6 +745,7 @@ function renderTaskView(id, data, tokenData, reviewData) {
     </tr>`).join('');
 
   const findings = (reviewData && reviewData.findings) || [];
+  const reviewSummary = (reviewData && reviewData.summary) || { fatal: 0, warning: 0, rewritten: 0 };
   const warnHtml = warnings.length
     ? `<div class="warn-box"><strong>质检提示（${warnings.length}）</strong><ul style="margin:6px 0 0;padding-left:20px">
         ${warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>`
@@ -592,11 +753,12 @@ function renderTaskView(id, data, tokenData, reviewData) {
   const findingHtml = findings.length ? `
     <section class="card">
       <h2>质检结果</h2>
-      <p class="small muted">致命 ${reviewData.summary.fatal} · 警告 ${reviewData.summary.warning} ·
-        已重写 ${reviewData.summary.rewritten}</p>
+      <p class="small muted">致命 ${reviewSummary.fatal} · 警告 ${reviewSummary.warning} ·
+        已重写 ${reviewSummary.rewritten} · LLM 复核 ${reviewSummary.llmReviewed ? '已执行' : '未执行'}</p>
       <ul class="small">${findings.map(f => `<li>
         <span class="badge ${f.severity === 'FATAL' ? 'err' : 'run'}">${f.severity === 'FATAL' ? '致命' : '警告'}</span>
-        ${esc(f.message)} <span class="muted">（${esc(f.rule)}）</span></li>`).join('')}</ul>
+        ${esc(f.message)}
+        <span class="muted">（${esc(f.rule)} · ${f.source === 'LLM' ? '模型复核' : '规则'}${Number(f.resolved) === 1 ? ' · 已修复' : ''}）</span></li>`).join('')}</ul>
     </section>` : '';
 
   const agentRows = tokenData && tokenData.byAgent
@@ -621,7 +783,7 @@ function renderTaskView(id, data, tokenData, reviewData) {
           ${shortTime(task.createdAt)}
         </p>
       </div>
-      ${task.status === 'DONE'
+      ${task.status === 'DONE' || task.status === 'PARTIAL'
         ? `<a href="/api/tasks/${esc(task.id)}/guide" target="_blank" rel="noopener">
              <button class="primary">打开复习指南 ↗</button></a>`
         : ''}
@@ -710,6 +872,170 @@ function renderTaskView(id, data, tokenData, reviewData) {
         </div>
       </section>` : ''}
   `;
+}
+
+// ---------------- 管理后台 ----------------
+
+async function renderAdmin() {
+  if (!currentUser || currentUser.role !== 'ADMIN') {
+    app.innerHTML = '<div class="error-box">需要管理员权限</div>';
+    return;
+  }
+  const [users, invites, audits] = await Promise.all([
+    api('/api/admin/users?size=50'),
+    api('/api/admin/invites?size=20'),
+    api('/api/admin/audit?size=20')
+  ]);
+
+  const userRows = users.items.map(u => `
+    <tr>
+      <td><strong>${esc(u.username)}</strong>
+        <div class="small muted">${esc(u.displayName || '')}</div></td>
+      <td>${u.role === 'ADMIN' ? '管理员' : '学生'}</td>
+      <td>${u.status === 'ACTIVE' ? '正常' : '已停用'}</td>
+      <td>${fmt(u.effectiveDailyLimit)}</td>
+      <td class="small">${fmt(u.usedToday)} / ${fmt(u.totalUsed)}</td>
+      <td class="small">
+        <button class="small" data-budget="${esc(u.id)}">改额度</button>
+        <button class="small" data-reset="${esc(u.id)}">重置今日</button>
+        <button class="small" data-status="${esc(u.id)}" data-next="${u.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'}">
+          ${u.status === 'ACTIVE' ? '停用' : '启用'}</button>
+      </td>
+    </tr>`).join('');
+
+  const inviteRows = invites.items.map(i => `
+    <tr>
+      <td class="mono">${esc(i.codeMasked)}</td>
+      <td>${fmt(i.bonusTokens)}</td>
+      <td>${esc(i.status)}</td>
+      <td class="small muted">${i.expiresAt ? shortTime(i.expiresAt) : '永久'}</td>
+      <td>${i.status === 'UNUSED'
+        ? '<button class="small danger" data-disable="' + esc(i.code) + '">停用</button>' : ''}</td>
+    </tr>`).join('');
+
+  const auditRows = audits.items.map(a => `
+    <tr>
+      <td class="small">${esc(a.action)}</td>
+      <td class="small">${esc(a.targetId || '')}</td>
+      <td class="small muted">${shortTime(a.createdAt)}</td>
+    </tr>`).join('');
+
+  app.innerHTML = `
+    <p class="small"><a href="#/">← 返回课程列表</a></p>
+    <h1>管理后台</h1>
+    <div class="grid">
+      <section class="card">
+        <h2>发放邀请码</h2>
+        <label class="small muted">数量（1–50）</label>
+        <input id="invite-count" type="number" min="1" max="50" value="1" style="margin:6px 0 12px">
+        <label class="small muted">每码奖励日额度</label>
+        <input id="invite-bonus" type="number" min="1" value="50000" style="margin:6px 0 12px">
+        <label class="small muted">有效天数（留空为永久）</label>
+        <input id="invite-days" type="number" min="1" max="365" style="margin:6px 0 12px">
+        <button class="primary" id="create-invites">生成</button>
+        <div id="invite-result" class="small mono" style="margin-top:12px"></div>
+      </section>
+      <section class="card">
+        <h2>用户（${users.total}）</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>用户</th><th>角色</th><th>状态</th><th>有效额度</th><th>今日 / 累计</th><th>操作</th></tr></thead>
+          <tbody>${userRows || '<tr><td colspan="6" class="muted">暂无用户</td></tr>'}</tbody>
+        </table></div>
+      </section>
+    </div>
+    <section class="card">
+      <h2>邀请码</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>码（脱敏）</th><th>奖励</th><th>状态</th><th>过期</th><th>操作</th></tr></thead>
+        <tbody>${inviteRows || '<tr><td colspan="5" class="muted">暂无</td></tr>'}</tbody>
+      </table></div>
+    </section>
+    <section class="card">
+      <h2>审计日志</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>动作</th><th>目标</th><th>时间</th></tr></thead>
+        <tbody>${auditRows || '<tr><td colspan="3" class="muted">暂无</td></tr>'}</tbody>
+      </table></div>
+    </section>`;
+
+  document.getElementById('create-invites').addEventListener('click', async () => {
+    const count = Number(document.getElementById('invite-count').value || 1);
+    const bonus = Number(document.getElementById('invite-bonus').value || 0);
+    const daysRaw = document.getElementById('invite-days').value;
+    const body = { count, bonusTokens: bonus };
+    if (daysRaw) body.expiresInDays = Number(daysRaw);
+    try {
+      const resp = await api('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      document.getElementById('invite-result').innerHTML =
+        '本次生成（仅显示一次）：<br>' + resp.codes.map(esc).join('<br>');
+      toast('已生成邀请码');
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+
+  document.querySelectorAll('[data-budget]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const value = prompt('每日基础额度（0 = 全局默认 + 邀请码奖励）', '50000');
+      if (value === null) return;
+      try {
+        await api(`/api/admin/users/${btn.dataset.budget}/budget`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dailyBudgetTokens: Number(value) })
+        });
+        toast('已更新额度');
+        renderAdmin().catch(showFatal);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-reset]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('重置该用户今日额度计数？不会删除历史调用记录。')) return;
+      try {
+        await api(`/api/admin/users/${btn.dataset.reset}/quota/reset`, { method: 'POST' });
+        toast('已重置');
+        renderAdmin().catch(showFatal);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-status]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await api(`/api/admin/users/${btn.dataset.status}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: btn.dataset.next })
+        });
+        toast('已更新状态');
+        renderAdmin().catch(showFatal);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-disable]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await api(`/api/admin/invites/${btn.dataset.disable}`, { method: 'PATCH' });
+        toast('已停用');
+        renderAdmin().catch(showFatal);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+  });
 }
 
 init();

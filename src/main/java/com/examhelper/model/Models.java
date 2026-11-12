@@ -63,6 +63,7 @@ public final class Models {
 
     public record TraceRow(
             String taskId,
+            String userId,
             String agent,
             String model,
             int promptTokens,
@@ -124,10 +125,82 @@ public final class Models {
     ) {
     }
 
+    /** 质检结论。source 区分 RULE / LLM；resolved 表示重写后该项是否已消失。 */
+    public record ReviewFindingRow(
+            String id,
+            String taskId,
+            String chapter,
+            String rule,
+            String severity,
+            String slot,
+            String message,
+            String source,
+            boolean resolved,
+            long createdAt
+    ) {
+    }
+
     public record TokenTotal(int promptTokens, int cacheHitTokens, int completionTokens, int calls) {
         public int total() {
             return promptTokens + completionTokens;
         }
+    }
+
+    /** 用户。password_hash 不得出现在任何 API 响应中。 */
+    public record UserRow(
+            String id,
+            String username,
+            String displayName,
+            String passwordHash,
+            String role,
+            String status,
+            long dailyBudgetTokens,
+            long bonusTokens,
+            String inviteCode,
+            long createdAt,
+            Long lastLoginAt,
+            String lastLoginIpHash,
+            int failedLoginCount,
+            Long lockedUntil
+    ) {
+    }
+
+    /** 服务端会话。id_hash 是 Cookie 原始随机值的 SHA-256，库中不存原文。 */
+    public record SessionRow(
+            String idHash,
+            String userId,
+            long createdAt,
+            long lastSeenAt,
+            long expiresAt,
+            boolean revoked
+    ) {
+    }
+
+    /** 邀请码。status: UNUSED / USED / DISABLED / EXPIRED。 */
+    public record InviteRow(
+            String code,
+            long bonusTokens,
+            String status,
+            Long expiresAt,
+            String createdBy,
+            String usedBy,
+            Long usedAt,
+            String batchId,
+            long createdAt
+    ) {
+    }
+
+    /** 管理员操作审计。detail_json 不得包含密码或完整邀请码。 */
+    public record AuditRow(
+            String id,
+            String adminUserId,
+            String action,
+            String targetType,
+            String targetId,
+            String detailJson,
+            String ipHash,
+            long createdAt
+    ) {
     }
 
     public record TokenGroup(String key, int promptTokens, int cacheHitTokens,
