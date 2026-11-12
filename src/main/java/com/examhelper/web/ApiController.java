@@ -270,6 +270,12 @@ public class ApiController {
         return indexService.state(id);
     }
 
+    @PostMapping("/courses/{id}/index/cancel")
+    public IndexService.IndexState cancelIndex(@PathVariable String id) {
+        requireCourseOwner(id);
+        return indexService.stop(id);
+    }
+
     @GetMapping("/courses/{id}/knowledge-map")
     public Map<String, Object> knowledgeMapTree(@PathVariable String id,
                                                 @RequestParam(defaultValue = "latest") String version) {
@@ -347,6 +353,13 @@ public class ApiController {
             list.add(item);
         }
         return list;
+    }
+
+    @PostMapping("/tasks/{id}/cancel")
+    public Map<String, Object> cancelTask(@PathVariable String id) {
+        requireTaskOwner(id);
+        db.requestTaskCancel(id);
+        return Map.of("taskId", id);
     }
 
     @GetMapping("/tasks/{id}")
@@ -540,6 +553,22 @@ public class ApiController {
         return course;
     }
 
+    /** 停止类写操作只允许课程所有者；管理员与其他用户统一 404。 */
+    private void requireCourseOwner(String id) {
+        requireCourse(id);
+        if (!authEnabled()) {
+            return;
+        }
+        UserRow user = currentUser.get();
+        if (user == null || "ADMIN".equals(user.role())) {
+            throw ApiException.notFound("课程不存在");
+        }
+        String owner = db.getCourseOwner(id);
+        if (owner == null || !owner.equals(user.id())) {
+            throw ApiException.notFound("课程不存在");
+        }
+    }
+
     private TaskRow requireTask(String id) {
         TaskRow task = db.getTask(id);
         if (task == null) {
@@ -547,5 +576,21 @@ public class ApiController {
         }
         requireCourse(task.courseId());
         return task;
+    }
+
+    /** 停止类写操作只允许任务所有者；管理员与其他用户统一 404。 */
+    private void requireTaskOwner(String id) {
+        requireTask(id);
+        if (!authEnabled()) {
+            return;
+        }
+        UserRow user = currentUser.get();
+        if (user == null || "ADMIN".equals(user.role())) {
+            throw ApiException.notFound("任务不存在");
+        }
+        String owner = db.getTaskOwner(id);
+        if (owner == null || !owner.equals(user.id())) {
+            throw ApiException.notFound("任务不存在");
+        }
     }
 }

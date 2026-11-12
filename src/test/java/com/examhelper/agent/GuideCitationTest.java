@@ -40,7 +40,7 @@ class GuideCitationTest {
         GuideAssembler assembler = new GuideAssembler(db);
         String html = assembler.assemble(new Course("c1", "概率论", "HARD", 0),
                 new TaskRow("t1", "c1", "整理", "DONE", null, 0, null, 0, 0,
-                        null, "standard", true, null, 0),
+                        null, "standard", true, null, 0, null),
                 sections, Map.of("d1", doc("d1")), plan);
 
         assertFalse(html.contains("[S1]"), "引用应被替换");
@@ -64,7 +64,7 @@ class GuideCitationTest {
 
         String html = new GuideAssembler(db).assemble(new Course("c1", "概率论", "HARD", 0),
                 new TaskRow("t1", "c1", "整理", "DONE", null, 0, null, 0, 0,
-                        null, "standard", true, null, 0),
+                        null, "standard", true, null, 0, null),
                 sections, Map.of("d1", doc("d1")), plan);
 
         assertTrue(html.contains("来源缺失"), "未映射槽位不得伪装成有出处");

@@ -296,11 +296,11 @@ public class Db {
     public synchronized void insertTask(TaskRow t) {
         update("""
                 INSERT INTO task(id,course_id,request,status,error,baseline_tokens,output_path,
-                  created_at,finished_at,invite_code,depth,need_practice,scope_json,tokens_used)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  created_at,finished_at,invite_code,depth,need_practice,scope_json,tokens_used,user_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 t.id(), t.courseId(), t.request(), t.status(), t.error(), t.baselineTokens(),
                 t.outputPath(), t.createdAt(), t.finishedAt(), t.inviteCode(), t.depth(),
-                t.needPractice() ? 1 : 0, t.scopeJson(), t.tokensUsed());
+                t.needPractice() ? 1 : 0, t.scopeJson(), t.tokensUsed(), getCourseOwner(t.courseId()));
     }
 
     public synchronized void setTaskStatus(String id, String status, String error) {
@@ -311,6 +311,29 @@ public class Db {
         } else {
             update("UPDATE task SET status=?,error=?,finished_at=? WHERE id=?", status, error, now, id);
         }
+    }
+
+    public synchronized String getTaskOwner(String id) {
+        String owner = query("SELECT user_id FROM task WHERE id=?",
+                rs -> {
+                    String value = rs.getString("user_id");
+                    return value == null ? "" : value;
+                }, id).stream().findFirst().orElse("");
+        return owner.isBlank() ? null : owner;
+    }
+
+    public synchronized void requestTaskCancel(String id) {
+        update("UPDATE task SET cancel_requested=1 "
+                + "WHERE id=? AND status IN ('PENDING','RUNNING')", id);
+    }
+
+    public synchronized boolean isTaskCancelRequested(String id) {
+        return query("SELECT cancel_requested FROM task WHERE id=?",
+                rs -> rs.getInt("cancel_requested"), id).stream().findFirst().orElse(0) != 0;
+    }
+
+    public synchronized void setTaskStopReason(String id, String reason) {
+        update("UPDATE task SET stop_reason=? WHERE id=?", reason, id);
     }
 
     public synchronized void setTaskOutput(String id, String path) {
@@ -643,9 +666,6 @@ public class Db {
         update("UPDATE user SET status=? WHERE id=?", status, id);
     }
 
-    public synchronized void addUserBonusTokens(String id, long tokens) {
-        update("UPDATE user SET bonus_tokens=bonus_tokens+? WHERE id=?", tokens, id);
-    }
 
     // ---------------- session ----------------
 
@@ -858,7 +878,7 @@ public class Db {
                 rs.getString("output_path"), rs.getLong("created_at"), rs.getLong("finished_at"),
                 rs.getString("invite_code"), rs.getString("depth"),
                 rs.getInt("need_practice") != 0, rs.getString("scope_json"),
-                rs.getInt("tokens_used"));
+                rs.getInt("tokens_used"), rs.getString("stop_reason"));
     }
 
     private TraceRow mapTrace(ResultSet rs) throws SQLException {

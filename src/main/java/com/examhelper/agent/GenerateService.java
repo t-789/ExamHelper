@@ -115,7 +115,7 @@ public class GenerateService {
 
         TaskRow task = new TaskRow(Json.id(), courseId, request, "PENDING", null,
                 db.baselineTokens(courseId), null, System.currentTimeMillis(), 0,
-                null, spec.depth(), spec.needPractice(), Json.write(spec), 0);
+                null, spec.depth(), spec.needPractice(), Json.write(spec), 0, null);
         db.insertTask(task);
         db.setTaskPlan(task.id(), planJson(plan, List.of(), spec));
         executor.submit(() -> run(task.id()));
@@ -207,10 +207,21 @@ public class GenerateService {
             int rewriteCount = db.getTaskRewriteCount(taskId);
             int maxRewrite = props.review() == null ? 0 : Math.max(0, props.review().maxRewrite());
             boolean partial = false;
+            String stopReason = null;
 
             for (int i = 0; i < plan.chapters().size(); i++) {
+                if (db.isTaskCancelRequested(taskId)) {
+                    partial = true;
+                    stopReason = "USER_STOPPED";
+                    warnings.add("用户已停止生成，后续章节未生成");
+                    db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
+                    break;
+                }
                 if (quotaService.taskBudgetExceeded(taskId)) {
                     partial = true;
+                    if (stopReason == null) {
+                        stopReason = "BUDGET_EXHAUSTED";
+                    }
                     warnings.add("已达到单任务 token 预算，后续章节未生成");
                     db.insertTaskEvent(taskId, "QUOTA", "WARN", "TASK_BUDGET_EXCEEDED", 0);
                     break;
@@ -219,6 +230,9 @@ public class GenerateService {
                     quotaService.requireMin(ownerId);
                 } catch (com.examhelper.web.ApiException e) {
                     partial = true;
+                    if (stopReason == null) {
+                        stopReason = "QUOTA_EXHAUSTED";
+                    }
                     warnings.add("今日额度不足，后续章节未生成");
                     db.insertTaskEvent(taskId, "QUOTA", "WARN", "DAILY_QUOTA_EXCEEDED", 0);
                     break;
@@ -279,6 +293,13 @@ public class GenerateService {
                 memories.add(memory);
             }
 
+            if (!partial && db.isTaskCancelRequested(taskId)) {
+                partial = true;
+                stopReason = "USER_STOPPED";
+                warnings.add("用户已停止生成，任务按部分完成收尾");
+                db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
+            }
+
             String html = assembler.assemble(course, task, db.listSections(taskId), docs, plan.chapters());
             Path out = Path.of(props.dataDir(), "output", taskId + ".html");
             Files.createDirectories(out.getParent());
@@ -289,6 +310,9 @@ public class GenerateService {
             db.setTaskPlan(taskId, planJson(finalPlan, warnings, null));
             db.setTaskTokensUsed(taskId, db.totalTokens(taskId).total());
             String finalStatus = partial ? "PARTIAL" : "DONE";
+            if (partial && stopReason != null) {
+                db.setTaskStopReason(taskId, stopReason);
+            }
             db.setTaskStatus(taskId, finalStatus, null);
             log.info("任务完成 {}，状态 {}，章节 {}，LLM 章节 {}，warning {}",
                     taskId, finalStatus, plan.chapters().size(), llmSections, warnings.size());

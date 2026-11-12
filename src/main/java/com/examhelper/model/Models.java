@@ -57,7 +57,8 @@ public final class Models {
             String depth,
             boolean needPractice,
             String scopeJson,
-            int tokensUsed
+            int tokensUsed,
+            String stopReason
     ) {
     }
 

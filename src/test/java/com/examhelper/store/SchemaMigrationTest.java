@@ -12,20 +12,20 @@ import java.sql.Statement;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** v1 → v3 迁移：旧库可升级、列与索引齐全、重复执行幂等。 */
+/** v1 → v4 迁移：旧库可升级、列与索引齐全、重复执行幂等。 */
 class SchemaMigrationTest {
 
     @TempDir
     Path dir;
 
     @Test
-    void migratesV1ToV3AndBackfillsLocKind() throws Exception {
+    void migratesV1ToV4AndBackfillsLocKind() throws Exception {
         Path dbFile = dir.resolve("examhelper.db");
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
             createV1(conn);
             SchemaMigrator.migrate(conn, dbFile);
 
-            assertEquals(3, userVersion(conn), "迁移后版本应为 3");
+            assertEquals(4, userVersion(conn), "迁移后版本应为 4");
             assertTrue(hasColumn(conn, "document", "header_footer_lines"));
             assertTrue(hasColumn(conn, "document", "duplicate_pages"));
             assertTrue(hasColumn(conn, "chunk", "loc_kind"));
@@ -54,7 +54,7 @@ class SchemaMigrationTest {
             assertTrue(tableExists(conn, "admin_audit"));
 
             SchemaMigrator.migrate(conn, dbFile);
-            assertEquals(3, userVersion(conn), "重复迁移应幂等");
+            assertEquals(4, userVersion(conn), "重复迁移应幂等");
         }
         assertTrue(Files.exists(dir.resolve("examhelper.db.bak.0")), "迁移前应备份 v1 库");
     }

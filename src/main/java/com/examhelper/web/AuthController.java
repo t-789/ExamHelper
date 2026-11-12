@@ -81,13 +81,6 @@ public class AuthController {
         return Map.of("user", publicUser(requireUser()));
     }
 
-    @PostMapping("/invites/redeem")
-    public Map<String, Object> redeem(@RequestBody Map<String, String> body) {
-        UserRow user = requireUser();
-        authService.redeem(body.get("inviteCode"), user);
-        UserRow fresh = requireUser();
-        return Map.of("user", publicUser(fresh));
-    }
 
     @GetMapping("/me/quota")
     public Map<String, Object> quota() {

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ExamHelper · 前端纯逻辑测试</title>
+  <style>
+    body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2933; }
+    h1 { font-size: 1.3rem; }
+    table { border-collapse: collapse; width: 100%; max-width: 960px; }
+    th, td { border-bottom: 1px solid #dfe3e8; padding: 6px 10px; text-align: left; vertical-align: top; font-size: .9rem; }
+    .pass { color: #0f5c45; }
+    .fail { color: #b91c1c; }
+    code { font-family: ui-monospace, Menlo, monospace; font-size: .84rem; }
+  </style>
+</head>
+<body>
+<h1>前端纯逻辑测试</h1>
+<p id="summary" role="status">运行中…</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>套件</th><th>用例</th><th>结果</th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+</div>
+<script type="module">
+import model from './model.test.js';
+import apiStore from './api-store.test.js';
+import polling from './polling.test.js';
+import router from './router.test.js';
+import auth from './auth.test.js';
+import home from './home.test.js';
+import upload from './upload.test.js';
+import indexing from './indexing.test.js';
+import generate from './generate.test.js';
+import taskState from './task-state.test.js';
+import guideSanitize from './guide-sanitize.test.js';
+import citations from './citations.test.js';
+import guideDownload from './guide-download.test.js';
+import tokenDashboard from './token-dashboard.test.js';
+import reviewList from './review-list.test.js';
+import adminUsers from './admin-users.test.js';
+import adminActions from './admin-actions.test.js';
+import inviteBatch from './invite-batch.test.js';
+import inviteList from './invite-list.test.js';
+import audit from './audit.test.js';
+import feedback from './feedback.test.js';
+import accessibility from './accessibility.test.js';
+import security from './security.test.js';
+import progress from './progress.test.js';
+import cancelFlow from './cancel-flow.test.js';
+import taskCancel from './task-cancel.test.js';
+
+const suites = [model, apiStore, polling, router, auth, home, upload, indexing, generate, taskState, guideSanitize, citations, guideDownload, tokenDashboard, reviewList, adminUsers, adminActions, inviteBatch, inviteList, audit, feedback, accessibility, security, progress, cancelFlow, taskCancel];
+const results = [];
+const tbody = document.getElementById('results');
+
+for (const suite of suites) {
+  for (const [title, run] of suite.tests) {
+    const row = document.createElement('tr');
+    const nameCell = document.createElement('td');
+    nameCell.textContent = suite.name;
+    const titleCell = document.createElement('td');
+    titleCell.textContent = title;
+    const resultCell = document.createElement('td');
+    try {
+      await run();
+      resultCell.className = 'pass';
+      resultCell.textContent = '通过';
+      results.push({ suite: suite.name, title, ok: true });
+    } catch (error) {
+      resultCell.className = 'fail';
+      resultCell.textContent = `失败：${error && error.message ? error.message : error}`;
+      results.push({ suite: suite.name, title, ok: false, message: String(error && error.message || error) });
+    }
+    row.append(nameCell, titleCell, resultCell);
+    tbody.appendChild(row);
+  }
+}
+
+const passed = results.filter(item => item.ok).length;
+const failed = results.length - passed;
+document.getElementById('summary').textContent = `共 ${results.length} 项，通过 ${passed} 项，失败 ${failed} 项`;
+window.__TEST_RESULTS__ = results;
+</script>
+</body>
+</html>

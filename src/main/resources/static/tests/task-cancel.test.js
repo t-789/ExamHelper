@@ -1,0 +1,43 @@
+import { equal } from './assert.js';
+import {
+  canCancelTask,
+  partialReasonText,
+  stopReasonLabel,
+  taskCancelLabel
+} from '../views/task/cancel-flow.js';
+import { shouldShowSoftTimeout } from '../views/course/cancel-flow.js';
+
+export default {
+  name: 'task-cancel',
+  tests: [
+    ['仅 PENDING/RUNNING 允许取消', () => {
+      equal(canCancelTask('PENDING'), true);
+      equal(canCancelTask('RUNNING'), true);
+      equal(canCancelTask('DONE'), false);
+      equal(canCancelTask('PARTIAL'), false);
+      equal(canCancelTask('FAILED'), false);
+      equal(canCancelTask('UNKNOWN'), false);
+      equal(canCancelTask(null), false);
+    }],
+    ['取消按钮中间态文案', () => {
+      equal(taskCancelLabel(false), '取消生成');
+      equal(taskCancelLabel(true), '正在取消…');
+    }],
+    ['停止原因文案与部分完成标题', () => {
+      equal(stopReasonLabel('USER_STOPPED'), '用户停止');
+      equal(stopReasonLabel('QUOTA_EXHAUSTED'), '额度耗尽');
+      equal(stopReasonLabel('BUDGET_EXHAUSTED'), '预算不足');
+      equal(stopReasonLabel(''), '');
+      equal(stopReasonLabel(null), '');
+      equal(partialReasonText('USER_STOPPED'), '部分完成（用户停止）');
+      equal(partialReasonText('QUOTA_EXHAUSTED'), '部分完成（额度耗尽）');
+      equal(partialReasonText(''), '部分完成');
+    }],
+    ['任务取消中间态复用 30 秒软超时', () => {
+      const now = 2_000_000;
+      equal(shouldShowSoftTimeout({ stopping: true, requestedAt: now - 29999, now }), false);
+      equal(shouldShowSoftTimeout({ stopping: true, requestedAt: now - 30000, now }), true);
+      equal(shouldShowSoftTimeout({ stopping: false, requestedAt: now - 40000, now }), false);
+    }]
+  ]
+};

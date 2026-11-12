@@ -160,18 +160,12 @@ public class AdminController {
     public Map<String, Object> createInvites(@RequestBody Map<String, Object> body,
                                              HttpServletRequest request) {
         int count = (int) parseLong(body.getOrDefault("count", 1), "count 必须是整数");
-        long bonus = body.containsKey("bonusTokens")
-                ? parseLong(body.get("bonusTokens"), "bonusTokens 必须是整数") : 0;
-        Integer days = body.containsKey("expiresInDays") && body.get("expiresInDays") != null
-                ? (int) parseLong(body.get("expiresInDays"), "expiresInDays 必须是整数") : null;
-        InviteService.Generated generated = invites.generate(admin().id(), count, bonus, days);
+        InviteService.Generated generated = invites.generate(admin().id(), count);
         audit(request, "INVITE_CREATE", "INVITE", generated.batchId(), Json.write(Map.of(
-                "count", generated.codes().size(), "bonusTokens", generated.bonusTokens())));
+                "count", generated.codes().size())));
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("batchId", generated.batchId());
         resp.put("codes", generated.codes());
-        resp.put("bonusTokens", generated.bonusTokens());
-        resp.put("expiresAt", generated.expiresAt());
         resp.put("note", "明文仅本次返回，请立即分发");
         return resp;
     }
@@ -224,7 +218,7 @@ public class AdminController {
         item.put("status", user.status());
         item.put("dailyBudgetTokens", user.dailyBudgetTokens());
         item.put("bonusTokens", user.bonusTokens());
-        item.put("effectiveDailyLimit", base + user.bonusTokens());
+        item.put("effectiveDailyLimit", base);
         item.put("usedToday", db.usedTokensOn(user.id(), today()));
         item.put("totalUsed", db.totalTokensByUser(user.id()));
         item.put("createdAt", user.createdAt());

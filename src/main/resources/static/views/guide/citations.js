@@ -1,0 +1,87 @@
+import { h, replaceChildren } from '../../components/feedback.js';
+import { openDrawer } from '../../components/drawer.js';
+import { formatNumber } from '../../model.js';
+import { extractSourceChunkId } from './sanitize.js';
+
+const LOCATION_UNIT = Object.freeze({
+  PAGE: '页',
+  SLIDE: '张',
+  PARAGRAPH: '段',
+  SHEET: '张',
+  OTHER: '处'
+});
+
+export function locationLabel(chunk) {
+  if (!chunk) return '位置未知';
+  const unit = LOCATION_UNIT[String(chunk.locKind || '').toUpperCase()] || '处';
+  const start = Number(chunk.locStart);
+  const end = Number(chunk.locEnd);
+  if (!Number.isFinite(start)) return `位置未知（${unit}）`;
+  if (!Number.isFinite(end) || end === start) return `第 ${start} ${unit}`;
+  return `第 ${start}–${end} ${unit}`;
+}
+
+function citationContent(payload) {
+  const chunk = payload.chunk || {};
+  const document = payload.document || {};
+  return h('div', { className: 'citation-detail' }, [
+    h('dl', { className: 'citation-meta' }, [
+      h('dt', { text: '文件' }),
+      h('dd', { className: 'path', text: document.relPath || '来源文件缺失' }),
+      h('dt', { text: '位置' }),
+      h('dd', { text: locationLabel(chunk) }),
+      h('dt', { text: '类型' }),
+      h('dd', { text: document.ext ? String(document.ext).toUpperCase() : '—' })
+    ]),
+    h('h3', { text: '原文片段' }),
+    h('pre', { className: 'citation-text', text: chunk.text || '该片段没有可展示的原文。' })
+  ]);
+}
+
+export async function openCitation(options = {}) {
+  const { api, chunkId } = options;
+  if (!chunkId) return null;
+  const drawer = openDrawer({
+    title: '原文出处',
+    content: h('p', { className: 'muted small', text: '正在加载原文…' })
+  });
+  try {
+    const payload = await api.get(`/api/chunks/${encodeURIComponent(chunkId)}`);
+    replaceChildren(drawer.body, citationContent(payload));
+  } catch (error) {
+    replaceChildren(drawer.body, h('div', { className: 'notice notice-error', role: 'alert' }, [
+      h('strong', { text: '原文加载失败' }),
+      h('p', { className: 'notice-message', text: (error && error.message) || '请稍后重试。' }),
+      h('button', {
+        type: 'button',
+        className: 'small',
+        text: '重试',
+        onclick: () => openCitation(options)
+      })
+    ]));
+  }
+  return drawer;
+}
+
+export function bindCitationLinks(root, api) {
+  if (!root) return;
+  root.querySelectorAll('a[href^="#src-"]').forEach(link => {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      const chunkId = extractSourceChunkId(link.getAttribute('href'));
+      if (!chunkId) return;
+      openCitation({ api, chunkId, trigger: link });
+    });
+  });
+}
+
+export function citationSummary(citations) {
+  const list = Array.isArray(citations) ? citations : [];
+  return {
+    count: list.length,
+    withLocation: list.filter(item => item && Number.isFinite(Number(item.locStart))).length,
+    missing: list.filter(item => !item || !item.chunkId).length,
+    totalTokens: list.reduce((sum, item) => sum + Number(item && item.estTokens || 0), 0),
+    formattedTokens: formatNumber(list.reduce((sum, item) => sum + Number(item && item.estTokens || 0), 0))
+  };
+}

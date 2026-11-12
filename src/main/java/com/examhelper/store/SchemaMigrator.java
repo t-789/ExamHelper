@@ -13,12 +13,13 @@ import java.util.Set;
 
 /**
  * SQLite schema 版本化迁移。v1 = 原型基线，v2 = 索引/地图/质检/看板扩展，
- * v3 = 质检来源与打回计数 + 用户/会话/邀请码/日额度/审计。
+ * v3 = 质检来源与打回计数 + 用户/会话/邀请码/日额度/审计，
+ * v4 = 任务停止标记与停止原因（用户主动部分完成）。
  * 迁移在单事务内完成；失败回滚并拒绝启动，避免半迁移状态。
  */
 public final class SchemaMigrator {
 
-    public static final int TARGET_VERSION = 3;
+    public static final int TARGET_VERSION = 4;
 
     private SchemaMigrator() {
     }
@@ -50,6 +51,7 @@ public final class SchemaMigrator {
             backfillLocKind(conn);
             createIndexes(conn);
             migrateToV3(conn);
+            migrateToV4(conn);
             try (Statement st = conn.createStatement()) {
                 st.execute("PRAGMA user_version=" + TARGET_VERSION);
             }
@@ -132,6 +134,12 @@ public final class SchemaMigrator {
             st.execute("CREATE INDEX IF NOT EXISTS idx_task_user ON task(user_id, created_at)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_course_user ON course(user_id)");
         }
+    }
+
+    /** v4：任务停止标记与唯一停止原因；全部幂等，可在 v3 库上重复执行。 */
+    private static void migrateToV4(Connection conn) throws SQLException {
+        addColumn(conn, "task", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
+        addColumn(conn, "task", "stop_reason", "TEXT");
     }
 
     private static int userVersion(Connection conn) throws SQLException {

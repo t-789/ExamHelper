@@ -11,7 +11,8 @@ import org.springframework.stereotype.Service;
 /**
  * 额度唯一计算口径：
  * base = dailyBudgetTokens > 0 ? dailyBudgetTokens : quota.dailyTokenLimit；
- * effective = base + bonusTokens；remaining = effective - (used + estimated)。
+ * effective = base；remaining = effective - (used + estimated)。
+ * 历史 bonus_tokens 列保留兼容，但不参与有效额度或剩余额度计算。
  * auth 或 quota 任一关闭时只计量不拦截。
  */
 @Service
@@ -49,7 +50,7 @@ public class QuotaService {
             return new Snapshot(0, global, 0, global, 0, 0, 0, global);
         }
         long base = user.dailyBudgetTokens() > 0 ? user.dailyBudgetTokens() : global;
-        long effective = base + user.bonusTokens();
+        long effective = base;
         String date = LocalDate.now().toString();
         long used = db.usedTokensOn(userId, date);
         long actual = db.actualTokensOn(userId, date);

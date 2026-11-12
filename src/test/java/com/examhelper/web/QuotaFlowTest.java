@@ -84,7 +84,7 @@ class QuotaFlowTest {
     @Test
     void realUsageFeedsQuotaAndTaskBudgetStopsWithPartial() throws Exception {
         String admin = adminCookie();
-        String code = issueCode(admin, 1);
+        String code = issueCode(admin);
         String userCookie = register("quota01", code);
         String userId = me(userCookie).path("id").asText();
 
@@ -119,7 +119,7 @@ class QuotaFlowTest {
     @Test
     void insufficientQuotaRejectsTaskCreation() throws Exception {
         String admin = adminCookie();
-        String code = issueCode(admin, 1);
+        String code = issueCode(admin);
         String userCookie = register("quota02", code);
         String userId = me(userCookie).path("id").asText();
 
@@ -149,11 +149,11 @@ class QuotaFlowTest {
                         .path("code").asText());
     }
 
-    private String issueCode(String adminCookie, long bonus) throws Exception {
+    private String issueCode(String adminCookie) throws Exception {
         String body = mvc.perform(post("/api/admin/invites")
                         .cookie(cookieOf(adminCookie))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"count\":1,\"bonusTokens\":" + bonus + ",\"expiresInDays\":30}"))
+                        .content("{\"count\":1}"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return Json.MAPPER.readTree(body).path("codes").path(0).asText();

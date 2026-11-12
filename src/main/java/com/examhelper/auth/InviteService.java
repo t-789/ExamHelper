@@ -23,7 +23,7 @@ public class InviteService {
     private static final Pattern FORMAT = Pattern.compile("^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{8}$");
     private static final int MAX_ATTEMPTS = 5;
 
-    public record Generated(String batchId, List<String> codes, long bonusTokens, Long expiresAt) {
+    public record Generated(String batchId, List<String> codes) {
     }
 
     private final Db db;
@@ -35,33 +35,22 @@ public class InviteService {
         this.props = props;
     }
 
-    public Generated generate(String adminId, int count, long bonusTokens, Integer expiresInDays) {
+    public Generated generate(String adminId, int count) {
         int max = Math.max(1, props.invite().maxGeneratePerRequest());
         if (count < 1 || count > max) {
             throw ApiException.badRequest("INVALID_ARGUMENT",
                     "单次生成数量必须在 1–" + max + " 之间");
-        }
-        long bonus = bonusTokens > 0 ? bonusTokens : props.invite().defaultBonusTokens();
-        if (bonus <= 0) {
-            throw ApiException.badRequest("INVALID_ARGUMENT", "邀请码奖励额度必须大于 0");
-        }
-        Long expiresAt = null;
-        if (expiresInDays != null && expiresInDays != 0) {
-            if (expiresInDays < 1 || expiresInDays > 365) {
-                throw ApiException.badRequest("INVALID_ARGUMENT", "有效天数必须在 1–365 之间");
-            }
-            expiresAt = System.currentTimeMillis() + expiresInDays * 86_400_000L;
         }
         String batchId = "b_" + Json.id();
         List<String> codes = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (int i = 0; i < count; i++) {
             String code = generateUnique();
-            db.insertInvite(new InviteRow(code, bonus, "UNUSED", expiresAt, adminId,
+            db.insertInvite(new InviteRow(code, 0, "UNUSED", null, adminId,
                     null, null, batchId, now));
             codes.add(code);
         }
-        return new Generated(batchId, codes, bonus, expiresAt);
+        return new Generated(batchId, codes);
     }
 
     /** 只读校验；无效码统一文案。 */
@@ -82,13 +71,12 @@ public class InviteService {
         return invite;
     }
 
-    /** 必须在事务内调用：条件更新成功后再累加用户奖励额度。 */
+    /** 必须在事务内调用：条件更新只完成一次性注册绑定，不改变任何额度。 */
     public void apply(InviteRow invite, String userId) {
         int updated = db.markInviteUsed(invite.code(), userId, System.currentTimeMillis());
         if (updated != 1) {
             throw invalid();
         }
-        db.addUserBonusTokens(userId, invite.bonusTokens());
     }
 
     public void disable(String code) {

@@ -106,10 +106,6 @@ public class AuthService {
         sessions.revokeAll(userId);
     }
 
-    public void redeem(String code, UserRow user) {
-        InviteRow invite = invites.check(code);
-        db.inTransaction(() -> invites.apply(invite, user.id()));
-    }
 
     private void validatePassword(String username, String password) {
         if (password == null || password.length() < 8) {

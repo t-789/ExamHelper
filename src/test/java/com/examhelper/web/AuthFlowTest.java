@@ -63,7 +63,7 @@ class AuthFlowTest {
     @Test
     void registerLoginAndOwnershipIsolation() throws Exception {
         String adminId = db.getUserByUsername("admin").id();
-        String code = invites.generate(adminId, 1, 50000, 30).codes().get(0);
+        String code = invites.generate(adminId, 1).codes().get(0);
 
         MockHttpServletResponse registered = register(u("student01"), "Passw0rd!", "小明", code);
         String cookie = cookieOf(registered);
@@ -78,7 +78,7 @@ class AuthFlowTest {
         assertNotNull(owner);
         assertTrue(owner.startsWith("u_"), "课程应绑定创建者");
 
-        String otherCode = invites.generate(adminId, 1, 50000, 30).codes().get(0);
+        String otherCode = invites.generate(adminId, 1).codes().get(0);
         String otherCookie = cookieOf(register(u("student02"), "Passw0rd!", "小红", otherCode));
 
         mvc.perform(get("/api/courses/{id}/stats", courseId).cookie(cookieOf(cookie)))
@@ -86,18 +86,23 @@ class AuthFlowTest {
         mvc.perform(get("/api/courses/{id}/stats", courseId).cookie(cookieOf(otherCookie)))
                 .andExpect(status().isNotFound());
 
-        assertEquals(50000, db.getUserByUsername(u("student01")).bonusTokens());
+        assertEquals(0, db.getUserByUsername(u("student01")).bonusTokens(),
+                "邀请码不得增加用户 bonus");
         String quota = mvc.perform(get("/api/me/quota").cookie(cookieOf(cookie)))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         long effective = Json.MAPPER.readTree(quota).path("effectiveDailyLimit").asLong();
-        assertTrue(effective >= 50000, "有效日额度应包含邀请码奖励");
+        long global = Json.MAPPER.readTree(quota).path("globalDailyLimit").asLong();
+        long bonus = Json.MAPPER.readTree(quota).path("bonusTokens").asLong();
+        assertEquals(0, bonus, "额度响应中的 bonus 应为 0");
+        assertEquals(global, effective, "有效日额度仅等于基础日额度");
+        assertTrue(effective > 0, "默认基础额度应大于 0");
     }
 
     @Test
     void inviteCanOnlyBeRedeemedOnce() throws Exception {
         String adminId = db.getUserByUsername("admin").id();
-        String code = invites.generate(adminId, 1, 30000, 7).codes().get(0);
+        String code = invites.generate(adminId, 1).codes().get(0);
         register(u("student03"), "Passw0rd!", "小刚", code);
 
         MockHttpServletResponse second = mvc.perform(post("/api/auth/register")
@@ -111,9 +116,27 @@ class AuthFlowTest {
     }
 
     @Test
+    void loggedInRedeemEndpointIsRemoved() throws Exception {
+        String adminId = db.getUserByUsername("admin").id();
+        String code = invites.generate(adminId, 1).codes().get(0);
+        String userCookie = cookieOf(register(u("student08"), "Passw0rd!", "小陈", code));
+        String unused = invites.generate(adminId, 1).codes().get(0);
+
+        mvc.perform(post("/api/invites/redeem")
+                        .cookie(cookieOf(userCookie))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"inviteCode\":\"" + unused + "\"}"))
+                .andExpect(status().isNotFound());
+        assertEquals("UNUSED", db.getInvite(unused).status(),
+                "历史兑换端点不得消耗邀请码");
+        assertEquals(0, db.getUserByUsername(u("student08")).bonusTokens(),
+                "历史兑换端点不得改变额度");
+    }
+
+    @Test
     void fiveFailuresLockAccount() throws Exception {
         String adminId = db.getUserByUsername("admin").id();
-        String code = invites.generate(adminId, 1, 10000, 7).codes().get(0);
+        String code = invites.generate(adminId, 1).codes().get(0);
         String username = u("student05");
         register(username, "Passw0rd!", "小周", code);
 
@@ -145,7 +168,7 @@ class AuthFlowTest {
         assertTrue(adminBody.contains(legacy.id()), "管理员应能看到 legacy 课程");
 
         String adminId = db.getUserByUsername("admin").id();
-        String code = invites.generate(adminId, 1, 10000, 7).codes().get(0);
+        String code = invites.generate(adminId, 1).codes().get(0);
         String studentCookie = cookieOf(register(u("student06"), "Passw0rd!", "小吴", code));
         mvc.perform(get("/api/courses/{id}/stats", legacy.id()).cookie(cookieOf(studentCookie)))
                 .andExpect(status().isNotFound());
@@ -154,7 +177,7 @@ class AuthFlowTest {
     @Test
     void logoutInvalidatesSession() throws Exception {
         String adminId = db.getUserByUsername("admin").id();
-        String code = invites.generate(adminId, 1, 10000, 7).codes().get(0);
+        String code = invites.generate(adminId, 1).codes().get(0);
         String token = cookieOf(register(u("student07"), "Passw0rd!", "小郑", code));
         mvc.perform(get("/api/auth/me").cookie(cookieOf(token))).andExpect(status().isOk());
         mvc.perform(post("/api/auth/logout").cookie(cookieOf(token))).andExpect(status().isOk());

@@ -28,12 +28,15 @@ class InviteCodeTest {
         InviteService invites = new InviteService(db, props());
         Set<String> all = new HashSet<>();
         for (int batch = 0; batch < 20; batch++) {
-            List<String> codes = invites.generate("u_admin", 50, 50000, 30).codes();
+            List<String> codes = invites.generate("u_admin", 50).codes();
             assertEquals(50, codes.size());
             for (String code : codes) {
                 assertEquals(8, code.length(), "长度必须为 8：" + code);
                 assertTrue(FORMAT.matcher(code).matches(), "格式不合法：" + code);
                 assertTrue(all.add(code), "出现重复码：" + code);
+                var stored = db.getInvite(code);
+                assertEquals(0L, stored.bonusTokens(), "邀请码不得携带奖励额度：" + code);
+                assertTrue(stored.expiresAt() == null, "邀请码应永久有效：" + code);
             }
         }
         assertEquals(1000, all.size());

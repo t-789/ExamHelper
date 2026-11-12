@@ -81,8 +81,8 @@ class AdminFlowTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         JsonNode node = Json.MAPPER.readTree(updated);
         assertEquals(1000, node.path("dailyBudgetTokens").asLong());
-        assertEquals(51000, node.path("effectiveDailyLimit").asLong(),
-                "有效日额度 = 管理员基础额度 1000 + 邀请码奖励 50000");
+        assertEquals(1000, node.path("effectiveDailyLimit").asLong(),
+                "有效日额度仅等于管理员设置的基础额度");
     }
 
     @Test
@@ -150,12 +150,14 @@ class AdminFlowTest {
         String body = mvc.perform(post("/api/admin/invites")
                         .cookie(cookieOf(adminCookie))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"count\":" + count + ",\"bonusTokens\":50000,"
-                                + "\"expiresInDays\":30}"))
+                        .content("{\"count\":" + count + "}"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode response = Json.MAPPER.readTree(body);
+        assertFalse(response.has("bonusTokens"), "发码响应不得包含奖励额度");
+        assertFalse(response.has("expiresAt"), "发码响应不得包含有效期");
         java.util.List<String> codes = new java.util.ArrayList<>();
-        for (JsonNode node : Json.MAPPER.readTree(body).path("codes")) {
+        for (JsonNode node : response.path("codes")) {
             codes.add(node.asText());
         }
         return codes;
