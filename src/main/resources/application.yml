@@ -4,6 +4,8 @@ server:
     max-swallow-size: -1
 
 spring:
+  config:
+    import: optional:file:.env[.properties]
   servlet:
     multipart:
       max-file-size: ${EXAMHELPER_UPLOAD_MAX_FILE:200MB}
