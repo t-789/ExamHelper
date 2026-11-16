@@ -6,6 +6,7 @@ import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.ImportJobRow;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
+import com.examhelper.web.ApiException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +24,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -46,16 +48,39 @@ public class IngestService {
         }
     }
 
+    /** zip 安全检查失败：合并路径据此映射 400/413，整包上传路径仍记为导入失败。 */
+    public static class ZipRejectedException extends RuntimeException {
+        private final String code;
+
+        public ZipRejectedException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String code() {
+            return code;
+        }
+    }
+
     private final Db db;
     private final ExamHelperProperties props;
     private final ExecutorService executor;
+    private final ImportSourceStorage sourceStorage;
     private final Map<String, ImportState> states = new ConcurrentHashMap<>();
 
+    /** 兼容既有手工装配测试：不接入失败来源留存。 */
+    public IngestService(Db db, ExamHelperProperties props, ExecutorService executor) {
+        this(db, props, executor, null);
+    }
+
+    @Autowired
     public IngestService(Db db, ExamHelperProperties props,
-                         @Qualifier("ingestExecutor") ExecutorService executor) {
+                         @Qualifier("ingestExecutor") ExecutorService executor,
+                         ImportSourceStorage sourceStorage) {
         this.db = db;
         this.props = props;
         this.executor = executor;
+        this.sourceStorage = sourceStorage;
     }
 
     public ImportState stateOf(String courseId) {
@@ -100,11 +125,80 @@ public class IngestService {
     }
 
     private void start(String courseId, Job job) {
+        beginImport(courseId);
         String jobId = Json.id();
         long now = System.currentTimeMillis();
-        db.insertImportJob(new ImportJobRow(jobId, courseId, "DISCOVERING", "RUNNING",
-                0, 0, 0, now, 0, null));
+        try {
+            db.insertImportJob(new ImportJobRow(jobId, courseId, "DISCOVERING", "RUNNING",
+                    0, 0, 0, now, 0, null));
+        } catch (RuntimeException e) {
+            states.remove(courseId);
+            throw e;
+        }
+        submit(courseId, jobId, job);
+    }
+
+    /**
+     * 分片合并后的复用入口：同步完成 zip 安全检查与解压，再在同一事务中
+     * 创建 import_job 并把 upload_session 置 COMPLETED；解析仍在导入线程执行。
+     * 非法 zip/zip slip/条目数超限抛 {@link ZipRejectedException}，解压体积超限同；
+     * 解压失败时不创建导入任务，会话由调用方回退为可重试状态。
+     */
+    public String importMergedZip(String courseId, String uploadSessionId, Path mergedZip,
+                                  Path workDir, String archiveSha256) {
+        Path out = workDir.resolve("files");
+        try {
+            unzip(mergedZip, out);
+        } catch (ZipRejectedException e) {
+            deleteQuietly(workDir);
+            throw e;
+        } catch (Exception e) {
+            deleteQuietly(workDir);
+            throw new ZipRejectedException("INVALID_ZIP", "压缩包无法解压: " + shortMsg(e));
+        }
+
+        beginImport(courseId);
+        String jobId = Json.id();
+        long now = System.currentTimeMillis();
+        try {
+            db.inTransaction(() -> {
+                db.insertUploadImportJob(new ImportJobRow(jobId, courseId, "DISCOVERING",
+                        "RUNNING", 0, 0, 0, now, 0, null), uploadSessionId);
+                if (db.completeUploadSession(uploadSessionId, jobId, archiveSha256, now) != 1) {
+                    throw new IllegalStateException("UPLOAD_SESSION_NOT_MERGING");
+                }
+            });
+        } catch (RuntimeException e) {
+            states.remove(courseId);
+            deleteQuietly(workDir);
+            throw e;
+        }
+        submit(courseId, jobId, jobIdValue -> {
+            try {
+                doImportDir(courseId, out, jobIdValue);
+            } finally {
+                deleteQuietly(workDir);
+            }
+        });
+        return jobId;
+    }
+
+    /** 本进程是否有该课程的导入执行体；数据库 RUNNING 残留不视为活动导入。 */
+    public boolean isActivelyImporting(String courseId) {
+        ImportState current = states.get(courseId);
+        return current != null && "RUNNING".equals(current.status());
+    }
+
+    /** 同一课程同时只允许一个导入执行体；与索引/重试准入一起构成内容变更互斥。 */
+    private synchronized void beginImport(String courseId) {
+        ImportState current = states.get(courseId);
+        if (current != null && "RUNNING".equals(current.status())) {
+            throw ApiException.conflict("COURSE_CONTENT_CHANGING", "课程资料正在导入，请稍后再试");
+        }
         states.put(courseId, new ImportState("RUNNING", "正在扫描资料…", 0, 0, "DISCOVERING"));
+    }
+
+    private void submit(String courseId, String jobId, Job job) {
         executor.submit(() -> {
             try {
                 job.run(jobId);
@@ -147,14 +241,15 @@ public class IngestService {
             if (!TextExtractor.supported(ext)) {
                 outcome = "SKIPPED";
                 if (skipRows++ < MAX_SKIP_ROWS) {
-                    insertSkipped(courseId, relPath, ext, "不在白名单（仅支持 pdf/ppt/pptx/doc/docx）");
+                    insertSkipped(courseId, jobId, relPath, ext,
+                            "不在白名单（仅支持 pdf/ppt/pptx/doc/docx）");
                 }
             } else {
                 try {
-                    outcome = processOne(courseId, relPath, ext, file);
+                    outcome = processOne(courseId, jobId, relPath, ext, file);
                 } catch (Exception e) {
                     log.warn("解析失败 {}: {}", relPath, e.toString());
-                    insertFailed(courseId, relPath, ext, "解析失败: " + shortMsg(e));
+                    insertFailed(courseId, jobId, relPath, ext, "解析失败: " + shortMsg(e), file);
                     outcome = "ERROR";
                     failed++;
                 }
@@ -177,15 +272,16 @@ public class IngestService {
         states.put(courseId, new ImportState(status, message, total, done, phase));
     }
 
-    private String processOne(String courseId, String relPath, String ext, Path file) throws Exception {
+    private String processOne(String courseId, String jobId, String relPath, String ext, Path file)
+            throws Exception {
         long size = Files.size(file);
         if (size > MAX_FILE_BYTES) {
-            insertSkipped(courseId, relPath, ext, "文件超过 100MB 限制");
+            insertSkipped(courseId, jobId, relPath, ext, "文件超过 100MB 限制");
             return "SKIPPED";
         }
         String sha = sha256(file);
         if (db.existsOkSha(courseId, sha)) {
-            insertSkipped(courseId, relPath, ext, "重复文件（哈希相同且已成功解析）");
+            insertSkipped(courseId, jobId, relPath, ext, "重复文件（哈希相同且已成功解析）");
             return "SKIPPED";
         }
 
@@ -221,6 +317,7 @@ public class IngestService {
                     pages.size(), rawChars, cleanChars, cleaned.lowTextPages(), finalSkipReason,
                     finalStatus, estTokens, cleaned.headerFooterLines(), cleaned.duplicatePages()),
                     sha);
+            db.updateDocumentImportSource(docId, jobId, null);
             int seq = 0;
             for (Chunker.Draft draft : drafts) {
                 db.insertChunk(new ChunkRow(Json.id(), docId, courseId, seq++,
@@ -233,15 +330,39 @@ public class IngestService {
 
     // ---------------- 写入辅助 ----------------
 
-    private void insertSkipped(String courseId, String relPath, String ext, String reason) {
-        db.insertDocument(new DocumentRow(Json.id(), courseId, relPath, ext,
-                "OTHER", 0, 0, 0, 0, reason, "SKIPPED", 0, 0, 0), "skip-" + relPath);
+    private void insertSkipped(String courseId, String jobId, String relPath, String ext,
+                               String reason) {
+        String docId = Json.id();
+        db.inTransaction(() -> {
+            db.insertDocument(new DocumentRow(docId, courseId, relPath, ext,
+                    "OTHER", 0, 0, 0, 0, reason, "SKIPPED", 0, 0, 0), "skip-" + relPath);
+            db.updateDocumentImportSource(docId, jobId, null);
+        });
     }
 
-    private void insertFailed(String courseId, String relPath, String ext, String reason) {
-        db.insertDocument(new DocumentRow(Json.id(), courseId, relPath, ext,
-                detectRole(relPath), 0, 0, 0, 0, reason, "ERROR", 0, 0, 0),
-                "err-" + relPath + "-" + System.nanoTime());
+    /** 仅 ERROR 文件保留原始字节；先安全落盘再登记，复制失败不伪造可重试。 */
+    private void insertFailed(String courseId, String jobId, String relPath, String ext,
+                              String reason, Path sourceFile) {
+        String docId = Json.id();
+        String sourceKey = retainErrorSource(jobId, docId, relPath, sourceFile);
+        db.inTransaction(() -> {
+            db.insertDocument(new DocumentRow(docId, courseId, relPath, ext,
+                    detectRole(relPath), 0, 0, 0, 0, reason, "ERROR", 0, 0, 0),
+                    "err-" + relPath + "-" + System.nanoTime());
+            db.updateDocumentImportSource(docId, jobId, sourceKey);
+        });
+    }
+
+    private String retainErrorSource(String jobId, String docId, String relPath, Path sourceFile) {
+        if (sourceStorage == null) {
+            return null;
+        }
+        try {
+            return sourceStorage.store(jobId, docId, sourceFile);
+        } catch (Exception e) {
+            log.warn("失败文件来源留存失败 {}: {}", relPath, e.toString());
+            return null;
+        }
     }
 
     static String locKind(String ext) {
@@ -275,7 +396,28 @@ public class IngestService {
 
     // ---------------- ZIP ----------------
 
+    /** ZipInputStream 对非 zip 数据会静默返回空归档，先显式校验 zip 文件头。 */
+    private static void requireZipSignature(Path zipFile) throws Exception {
+        byte[] head = new byte[4];
+        int read;
+        try (InputStream in = Files.newInputStream(zipFile)) {
+            read = in.readNBytes(head, 0, head.length);
+        }
+        if (read < 4 || head[0] != 'P' || head[1] != 'K') {
+            throw new ZipRejectedException("INVALID_ZIP", "压缩包损坏或不是有效 zip");
+        }
+        int third = head[2] & 0xff;
+        int fourth = head[3] & 0xff;
+        boolean valid = (third == 3 && fourth == 4)
+                || (third == 5 && fourth == 6)
+                || (third == 7 && fourth == 8);
+        if (!valid) {
+            throw new ZipRejectedException("INVALID_ZIP", "压缩包损坏或不是有效 zip");
+        }
+    }
+
     private void unzip(Path zipFile, Path out) throws Exception {
+        requireZipSignature(zipFile);
         Path base = out.toAbsolutePath().normalize();
         Files.createDirectories(base);
         long totalBytes = 0;
@@ -284,26 +426,36 @@ public class IngestService {
             ZipEntry entry;
             while ((entry = zin.getNextEntry()) != null) {
                 if (++entries > 4000) {
-                    throw new IllegalStateException("压缩包条目过多（>4000）");
+                    throw new ZipRejectedException("ZIP_TOO_MANY_ENTRIES",
+                            "压缩包条目过多（>4000）");
                 }
                 if (entry.isDirectory()) {
                     continue;
                 }
                 String name = entry.getName().replace('\\', '/');
+                // 先拒绝路径穿越，再做隐藏文件跳过；否则 "../x" 会被当成隐藏文件放过。
+                if (name.startsWith("/") || name.equals("..") || name.startsWith("../")
+                        || name.contains("/../")) {
+                    throw new ZipRejectedException("INVALID_ZIP",
+                            "压缩包包含非法路径: " + name);
+                }
                 if (name.startsWith("__MACOSX/") || name.contains("/.") || name.startsWith(".")) {
                     continue;
                 }
                 Path target = base.resolve(name).normalize();
                 if (!target.startsWith(base)) {
-                    throw new IllegalStateException("压缩包包含非法路径: " + name);
+                    throw new ZipRejectedException("INVALID_ZIP",
+                            "压缩包包含非法路径: " + name);
                 }
                 Files.createDirectories(target.getParent());
                 long written = Files.copy(zin, target, StandardCopyOption.REPLACE_EXISTING);
                 totalBytes += written;
                 if (totalBytes > MAX_ZIP_BYTES) {
-                    throw new IllegalStateException("解压后超过 800MB 限制");
+                    throw new ZipRejectedException("ZIP_TOO_LARGE", "解压后超过 800MB 限制");
                 }
             }
+        } catch (java.util.zip.ZipException e) {
+            throw new ZipRejectedException("INVALID_ZIP", "压缩包损坏或不是有效 zip");
         }
     }
 

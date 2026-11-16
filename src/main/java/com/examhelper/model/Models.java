@@ -210,4 +210,111 @@ public final class Models {
             return promptTokens + completionTokens;
         }
     }
+
+    /** v5 逻辑索引任务与最新快照。 */
+    public record IndexJobRow(
+            String jobId,
+            String courseId,
+            String ownerId,
+            boolean current,
+            String currentRunId,
+            String status,
+            String phase,
+            int totalChunks,
+            int processedChunks,
+            int totalFiles,
+            int processedFiles,
+            int failedFiles,
+            String currentFilesJson,
+            int currentFileOverflow,
+            int batchIndex,
+            int batchCount,
+            int mapVersion,
+            boolean mapComplete,
+            String mode,
+            int tokenBudget,
+            int tokensUsed,
+            String stopReason,
+            String lastError,
+            long snapshotRevision,
+            Long snapshotSavedAt,
+            long createdAt,
+            long updatedAt,
+            Long finishedAt
+    ) {
+    }
+
+    /** v5 每次索引执行/续跑历史。 */
+    public record IndexRunRow(
+            String runId,
+            String jobId,
+            int runSeq,
+            String resumedFromRunId,
+            String status,
+            String phase,
+            int startProcessed,
+            int runProcessed,
+            int failedBatches,
+            int promptTokens,
+            int completionTokens,
+            long startedAt,
+            Long finishedAt,
+            boolean stopRequested,
+            String pendingStopReason,
+            Long pendingStopAt,
+            String stopReason,
+            String lastError
+    ) {
+    }
+
+    /** v5 同一 zip 分片上传会话。 */
+    public record UploadSessionRow(
+            String uploadId,
+            String courseId,
+            String ownerId,
+            String clientToken,
+            String fileName,
+            long fileSize,
+            Long lastModified,
+            int chunkSize,
+            int totalChunks,
+            int receivedChunks,
+            String status,
+            String archiveSha256,
+            String importJobId,
+            String error,
+            long createdAt,
+            long updatedAt,
+            long expiresAt,
+            Long completedAt
+    ) {
+    }
+
+    /** v5 已确认分片。storageKey 为服务端相对键，不对外。 */
+    public record UploadChunkRow(
+            String uploadId,
+            int chunkIndex,
+            long size,
+            String sha256,
+            String storageKey,
+            long confirmedAt
+    ) {
+    }
+
+    /** v5 单文件重试。requestKey 用于同一请求幂等。 */
+    public record DocumentRetryRow(
+            String retryId,
+            String documentId,
+            String requestKey,
+            String status,
+            String error,
+            long createdAt,
+            Long startedAt,
+            Long finishedAt
+    ) {
+    }
+
+    /** 文档内部来源信息：retrySourceKey 等存储键不得进入 API DTO。 */
+    public record DocumentStorageInfo(String retrySourceKey, int retryCount, String importJobId) {
+    }
 }

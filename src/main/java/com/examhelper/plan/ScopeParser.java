@@ -17,6 +17,10 @@ public final class ScopeParser {
     private static final Pattern CHAPTERS = Pattern.compile(
             "第\\s*([一二三四五六七八九十\\d、,，和及\\s]+?)\\s*章");
     private static final Pattern SINGLE = Pattern.compile("([一二三四五六七八九十两\\d]+)");
+    private static final Pattern SIMPLE_RANGE = Pattern.compile(
+            "(?<!第)\\s*(\\d{1,2}|[一二三四五六七八九])\\s*(?:到|至|-|~|—)\\s*(\\d{1,2}|[一二三四五六七八九])\\s*章");
+    private static final Pattern COMPACT = Pattern.compile(
+            "(?<![第\\d])([1-9一二三四五六七八九]{2,8})\\s*(?:章|[一二三四五六七八九]\\s*章)");
 
     private ScopeParser() {
     }
@@ -67,10 +71,36 @@ public final class ScopeParser {
                 }
             }
         }
+        Matcher simpleRange = SIMPLE_RANGE.matcher(raw);
+        while (simpleRange.find()) {
+            int from = number(simpleRange.group(1));
+            int to = number(simpleRange.group(2));
+            if (from > 0 && to >= from) {
+                for (int i = from; i <= to; i++) {
+                    chapters.add(i);
+                }
+            }
+        }
+        Matcher compact = COMPACT.matcher(raw);
+        while (compact.find()) {
+            addCompact(compact.group(1), chapters);
+        }
         if (chapters.isEmpty()) {
             return new PlanSpec(Set.of(), depth, needPractice, formulaOnly, raw);
         }
         return new PlanSpec(chapters, depth, needPractice, formulaOnly, raw);
+    }
+
+    /** 连写章节号逐位拆分：3456四章 / 三四五六章 → {3,4,5,6}。 */
+    private static void addCompact(String digits, Set<Integer> chapters) {
+        for (char c : digits.toCharArray()) {
+            int n = "一二三四五六七八九".indexOf(c);
+            if (n >= 0) {
+                chapters.add(n + 1);
+            } else if (c >= '1' && c <= '9') {
+                chapters.add(c - '0');
+            }
+        }
     }
 
     static int number(String text) {

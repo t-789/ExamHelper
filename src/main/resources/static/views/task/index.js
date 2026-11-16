@@ -11,7 +11,7 @@ import {
 } from '../../model.js';
 import { renderChapters } from './chapters.js';
 import { taskStatusBadge, taskStatusNotice } from './status.js';
-import { canCancelTask, partialReasonText, taskCancelLabel } from './cancel-flow.js';
+import { canCancelTask, cancelResponseNotice, partialReasonText, restoreTaskCancelState, taskCancelLabel } from './cancel-flow.js';
 import { shouldShowSoftTimeout } from '../course/cancel-flow.js';
 import { renderTokenDashboard } from '../../components/token-dashboard.js';
 import { renderReview } from '../../components/review-list.js';
@@ -105,11 +105,28 @@ export async function renderTask(ctx) {
     return;
   }
 
-  const view = { stopping: false, requestedAt: 0 };
+  const view = restoreTaskCancelState(detail);
   let latest = detail;
 
   function draw() {
     renderDetail(ctx, latest, view, requestCancel);
+  }
+
+  async function refreshDetail() {
+    try {
+      latest = await api.get(`/api/tasks/${encodeURIComponent(taskId)}`);
+    } catch (error) {
+      return;
+    }
+    if (!isRunningTaskStatus(latest.task && latest.task.status)) {
+      view.stopping = false;
+      view.requestedAt = 0;
+    } else if (latest.cancelRequested) {
+      const restored = restoreTaskCancelState(latest, view.requestedAt || Date.now());
+      view.stopping = true;
+      view.requestedAt = restored.requestedAt;
+    }
+    draw();
   }
 
   async function requestCancel() {
@@ -126,8 +143,16 @@ export async function renderTask(ctx) {
     view.requestedAt = Date.now();
     draw();
     try {
-      await ctx.api.post(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {});
-      toast('已受理，将在当前章节完成后停止');
+      const response = await ctx.api.post(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {});
+      const notice = cancelResponseNotice(response);
+      if (notice.kind === 'done' || notice.kind === 'partial' || notice.kind === 'idle') {
+        view.stopping = false;
+        view.requestedAt = 0;
+        toast(notice.message);
+        await refreshDetail();
+        return;
+      }
+      toast(notice.message);
     } catch (error) {
       view.stopping = false;
       view.requestedAt = 0;
@@ -143,9 +168,16 @@ export async function renderTask(ctx) {
       const fresh = await api.get(`/api/tasks/${encodeURIComponent(taskId)}`);
       latest = fresh;
       const status = fresh.task && fresh.task.status;
+      const wasStopping = view.stopping;
       if (!isRunningTaskStatus(status)) {
         view.stopping = false;
         view.requestedAt = 0;
+      } else {
+        const restored = restoreTaskCancelState(fresh);
+        if (restored.stopping) {
+          view.stopping = true;
+          view.requestedAt = wasStopping ? view.requestedAt : restored.requestedAt;
+        }
       }
       draw();
       if (isRunningTaskStatus(status)) return undefined;

@@ -1,10 +1,10 @@
-import { h, replaceChildren } from '../../components/feedback.js';
+import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { friendlyError } from '../../components/errors.js';
 import { formatNumber, normalizeGenerateRequest } from '../../model.js';
 
 export function renderGenerate(container, ctx, course, options = {}) {
-  const { api, store, navigate, toast } = ctx;
+  const { api, store, navigate } = ctx;
   const courseId = course.id;
   const draftKey = `generate:${courseId}`;
   const lockKey = `generate:${courseId}`;

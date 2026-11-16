@@ -14,12 +14,13 @@ import java.util.Set;
 /**
  * SQLite schema 版本化迁移。v1 = 原型基线，v2 = 索引/地图/质检/看板扩展，
  * v3 = 质检来源与打回计数 + 用户/会话/邀请码/日额度/审计，
- * v4 = 任务停止标记与停止原因（用户主动部分完成）。
+ * v4 = 任务停止标记与停止原因（用户主动部分完成），
+ * v5 = 索引任务/执行、上传会话/分片、单文件重试与停止/来源扩展。
  * 迁移在单事务内完成；失败回滚并拒绝启动，避免半迁移状态。
  */
 public final class SchemaMigrator {
 
-    public static final int TARGET_VERSION = 4;
+    public static final int TARGET_VERSION = 5;
 
     private SchemaMigrator() {
     }
@@ -52,6 +53,7 @@ public final class SchemaMigrator {
             createIndexes(conn);
             migrateToV3(conn);
             migrateToV4(conn);
+            migrateToV5(conn);
             try (Statement st = conn.createStatement()) {
                 st.execute("PRAGMA user_version=" + TARGET_VERSION);
             }
@@ -140,6 +142,152 @@ public final class SchemaMigrator {
     private static void migrateToV4(Connection conn) throws SQLException {
         addColumn(conn, "task", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
         addColumn(conn, "task", "stop_reason", "TEXT");
+    }
+
+    /**
+     * v5：索引任务与执行历史、上传会话与分片、单文件重试、生成停止候选、导入来源。
+     * 只扩展既有表，不为历史课程伪造 index_job/index_run；全部 DDL 幂等。
+     */
+    private static void migrateToV5(Connection conn) throws SQLException {
+        addColumn(conn, "agent_trace", "index_run_id", "TEXT");
+        addColumn(conn, "task", "cancel_requested_at", "INTEGER");
+        addColumn(conn, "task", "pending_stop_reason", "TEXT");
+        addColumn(conn, "task", "pending_stop_at", "INTEGER");
+        addColumn(conn, "import_job", "upload_session_id", "TEXT");
+        addColumn(conn, "document", "import_job_id", "TEXT");
+        addColumn(conn, "document", "retry_source_key", "TEXT");
+        addColumn(conn, "document", "retry_count", "INTEGER NOT NULL DEFAULT 0");
+
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS index_job(
+                      job_id TEXT PRIMARY KEY,
+                      course_id TEXT NOT NULL,
+                      owner_id TEXT,
+                      is_current INTEGER NOT NULL DEFAULT 1,
+                      current_run_id TEXT,
+                      status TEXT NOT NULL,
+                      phase TEXT NOT NULL,
+                      total_chunks INTEGER NOT NULL DEFAULT 0,
+                      processed_chunks INTEGER NOT NULL DEFAULT 0,
+                      total_files INTEGER NOT NULL DEFAULT 0,
+                      processed_files INTEGER NOT NULL DEFAULT 0,
+                      failed_files INTEGER NOT NULL DEFAULT 0,
+                      current_files_json TEXT,
+                      current_file_overflow INTEGER NOT NULL DEFAULT 0,
+                      batch_index INTEGER NOT NULL DEFAULT 0,
+                      batch_count INTEGER NOT NULL DEFAULT 0,
+                      map_version INTEGER NOT NULL DEFAULT 0,
+                      map_complete INTEGER NOT NULL DEFAULT 0,
+                      mode TEXT,
+                      token_budget INTEGER NOT NULL DEFAULT 0,
+                      tokens_used INTEGER NOT NULL DEFAULT 0,
+                      stop_reason TEXT,
+                      last_error TEXT,
+                      snapshot_revision INTEGER NOT NULL DEFAULT 0,
+                      snapshot_saved_at INTEGER,
+                      created_at INTEGER NOT NULL,
+                      updated_at INTEGER NOT NULL,
+                      finished_at INTEGER,
+                      CHECK (total_chunks >= 0 AND processed_chunks >= 0
+                             AND processed_chunks <= total_chunks
+                             AND total_files >= 0 AND processed_files >= 0
+                             AND processed_files <= total_files
+                             AND failed_files >= 0 AND failed_files <= total_files),
+                      CHECK (status <> 'PARTIAL'
+                             OR (stop_reason IS NOT NULL
+                                 AND stop_reason IN ('USER_STOPPED','QUOTA_EXHAUSTED','BUDGET_EXHAUSTED'))),
+                      CHECK (status = 'PARTIAL' OR stop_reason IS NULL),
+                      CHECK (status <> 'DONE' OR map_complete = 1))""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS index_run(
+                      run_id TEXT PRIMARY KEY,
+                      job_id TEXT NOT NULL,
+                      run_seq INTEGER NOT NULL,
+                      resumed_from_run_id TEXT,
+                      status TEXT NOT NULL,
+                      phase TEXT NOT NULL,
+                      start_processed INTEGER NOT NULL DEFAULT 0,
+                      run_processed INTEGER NOT NULL DEFAULT 0,
+                      failed_batches INTEGER NOT NULL DEFAULT 0,
+                      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                      completion_tokens INTEGER NOT NULL DEFAULT 0,
+                      started_at INTEGER NOT NULL,
+                      finished_at INTEGER,
+                      stop_requested INTEGER NOT NULL DEFAULT 0,
+                      pending_stop_reason TEXT,
+                      pending_stop_at INTEGER,
+                      stop_reason TEXT,
+                      last_error TEXT,
+                      UNIQUE(job_id, run_seq),
+                      CHECK (start_processed >= 0 AND run_processed >= 0
+                             AND failed_batches >= 0
+                             AND prompt_tokens >= 0 AND completion_tokens >= 0),
+                      CHECK (status <> 'PARTIAL'
+                             OR (stop_reason IS NOT NULL
+                                 AND stop_reason IN ('USER_STOPPED','QUOTA_EXHAUSTED','BUDGET_EXHAUSTED'))),
+                      CHECK (status = 'PARTIAL' OR stop_reason IS NULL))""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS upload_session(
+                      upload_id TEXT PRIMARY KEY,
+                      course_id TEXT NOT NULL,
+                      owner_id TEXT NOT NULL,
+                      client_token TEXT NOT NULL,
+                      file_name TEXT NOT NULL,
+                      file_size INTEGER NOT NULL,
+                      last_modified INTEGER,
+                      chunk_size INTEGER NOT NULL,
+                      total_chunks INTEGER NOT NULL,
+                      received_chunks INTEGER NOT NULL DEFAULT 0,
+                      status TEXT NOT NULL,
+                      archive_sha256 TEXT,
+                      import_job_id TEXT,
+                      error TEXT,
+                      created_at INTEGER NOT NULL,
+                      updated_at INTEGER NOT NULL,
+                      expires_at INTEGER NOT NULL,
+                      completed_at INTEGER,
+                      UNIQUE(course_id, owner_id, client_token),
+                      CHECK (file_size >= 0 AND total_chunks >= 1 AND chunk_size > 0
+                             AND received_chunks >= 0 AND received_chunks <= total_chunks))""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS upload_chunk(
+                      upload_id TEXT NOT NULL,
+                      chunk_index INTEGER NOT NULL,
+                      size INTEGER NOT NULL,
+                      sha256 TEXT NOT NULL,
+                      storage_key TEXT NOT NULL,
+                      confirmed_at INTEGER NOT NULL,
+                      PRIMARY KEY(upload_id, chunk_index),
+                      CHECK (chunk_index >= 0 AND size >= 0))""");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS document_retry(
+                      retry_id TEXT PRIMARY KEY,
+                      document_id TEXT NOT NULL,
+                      request_key TEXT NOT NULL,
+                      status TEXT NOT NULL,
+                      error TEXT,
+                      created_at INTEGER NOT NULL,
+                      started_at INTEGER,
+                      finished_at INTEGER,
+                      UNIQUE(document_id, request_key))""");
+
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_index_job_current "
+                    + "ON index_job(course_id) WHERE is_current=1");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_index_job_course "
+                    + "ON index_job(course_id, created_at)");
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_index_run_running "
+                    + "ON index_run(job_id) WHERE status='RUNNING'");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_index_run_job ON index_run(job_id, run_seq)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_upload_session_active "
+                    + "ON upload_session(course_id, owner_id, status)");
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_import_job_upload_session "
+                    + "ON import_job(upload_session_id) WHERE upload_session_id IS NOT NULL");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_document_import_job ON document(import_job_id)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_document_retry_doc "
+                    + "ON document_retry(document_id, created_at)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_trace_run ON agent_trace(index_run_id)");
+        }
     }
 
     private static int userVersion(Connection conn) throws SQLException {

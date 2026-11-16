@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 class KnowledgeMapTest {
 
     @Test
-    void groupsBySubDirectoryWhenPresent() {
+    void keepsSubDirectoryWhenFilesAreSpreadAcrossDirectories() {
         List<DocumentRow> docs = List.of(
                 doc("d1", "prob/chap1-概率基础/1第一节.ppt"),
                 doc("d2", "prob/chap1-概率基础/2第二节.ppt"),
@@ -22,9 +22,9 @@ class KnowledgeMapTest {
         List<KnowledgeMap.Chapter> chapters = KnowledgeMap.build(docs, chunks);
 
         assertEquals(2, chapters.size());
-        assertEquals("chap1-概率基础", chapters.get(0).name());
+        assertEquals("第一章 概率基础", chapters.get(0).name());
         assertEquals(2, chapters.get(0).chunks().size());
-        assertEquals("chap2-随机变量", chapters.get(1).name());
+        assertEquals("第二章 随机变量", chapters.get(1).name());
     }
 
     @Test
@@ -39,6 +39,54 @@ class KnowledgeMapTest {
 
         assertEquals(List.of("第二章", "第三章"),
                 chapters.stream().map(KnowledgeMap.Chapter::name).toList());
+    }
+
+    @Test
+    void splitsChaptersByFileWhenAllFilesShareOneDirectory() {
+        List<DocumentRow> docs = List.of(
+                doc("d10", "大学物理/10光的衍射250602.pdf"),
+                doc("d3", "大学物理/3真空中的静电场-大物D-250324.pdf"),
+                doc("d6", "大学物理/6电磁感应260528.pdf")
+        );
+        List<ChunkRow> chunks = List.of(chunk("c10", "d10"), chunk("c3", "d3"), chunk("c6", "d6"));
+
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.build(docs, chunks);
+
+        assertEquals(List.of("第三章 真空中的静电场", "第六章 电磁感应", "第十章 光的衍射"),
+                chapters.stream().map(KnowledgeMap.Chapter::name).toList());
+    }
+
+    @Test
+    void keepsDirectoryNameForSingleFileDirectory() {
+        List<DocumentRow> docs = List.of(doc("d1", "prob/chap1-概率基础/1第一节.ppt"));
+        List<ChunkRow> chunks = List.of(chunk("c1", "d1"));
+
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.build(docs, chunks);
+
+        assertEquals("第一章 概率基础", chapters.get(0).name());
+    }
+
+    @Test
+    void parsesChapterNumbersFromRawAndNormalizedName() {
+        assertEquals(3, KnowledgeMap.chapterNumber("3真空中的静电场-大物D-250324"));
+        assertEquals(3, KnowledgeMap.chapterNumber("第三章 真空中的静电场"));
+        assertEquals(4, KnowledgeMap.chapterNumber("chap4-静电场"));
+        assertEquals(10, KnowledgeMap.chapterNumber("10光的衍射250602"));
+        assertEquals(0, KnowledgeMap.chapterNumber("2024-2025 第二学期 大学物理D 期末试卷"));
+        assertEquals(0, KnowledgeMap.chapterNumber("25-26-2-大学物理D-期末"));
+        assertEquals(0, KnowledgeMap.chapterNumber("力学习题课"));
+    }
+
+    @Test
+    void normalizesDisplayNamesWithoutLosingChapterNumber() {
+        assertEquals("第三章 真空中的静电场",
+                KnowledgeMap.normalizeChapterName("3真空中的静电场-大物D-250324"));
+        assertEquals("第二章 质点动力学",
+                KnowledgeMap.normalizeChapterName("2质点动力学（2）20250305(1)"));
+        assertEquals("第十章 光的衍射", KnowledgeMap.normalizeChapterName("10光的衍射250602"));
+        assertEquals("大学物理D课程简介", KnowledgeMap.normalizeChapterName("《大学物理D》课程简介"));
+        assertEquals("2024-2025 第二学期 大学物理D 期末试卷",
+                KnowledgeMap.normalizeChapterName("2024-2025 第二学期 大学物理D 期末试卷"));
     }
 
     @Test

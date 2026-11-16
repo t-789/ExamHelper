@@ -35,6 +35,30 @@ class ScopeParserTest {
     }
 
     @Test
+    void parsesCompactChapterDigits() {
+        assertEquals(Set.of(3, 4, 5, 6),
+                ScopeParser.parse("详细讲解3456四章（电磁学）", 16, "standard").chapterIndexes());
+        assertEquals(Set.of(3, 4, 5, 6),
+                ScopeParser.parse("详细讲三四五六章", 16, "standard").chapterIndexes());
+        assertEquals(Set.of(1, 2),
+                ScopeParser.parse("1112章都看一下", 16, "standard").chapterIndexes());
+    }
+
+    @Test
+    void parsesSimpleRangeWithoutDiPrefix() {
+        assertEquals(Set.of(3, 4, 5, 6),
+                ScopeParser.parse("3-6章重点讲", 16, "standard").chapterIndexes());
+        assertEquals(Set.of(3, 4, 5, 6),
+                ScopeParser.parse("第三章到第六章", 16, "standard").chapterIndexes());
+    }
+
+    @Test
+    void dateLikeTextDoesNotBecomeChapters() {
+        assertTrue(ScopeParser.parse("2024-2025 第二学期 大学物理D 期末复习", 16, "standard")
+                .allChapters());
+    }
+
+    @Test
     void allChaptersByDefault() {
         PlanSpec spec = ScopeParser.parse("帮我整理一份复习提纲", 6, "standard");
         assertTrue(spec.allChapters());

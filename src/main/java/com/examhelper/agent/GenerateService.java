@@ -2,8 +2,11 @@ package com.examhelper.agent;
 
 import com.examhelper.agent.KnowledgeMap.Chapter;
 import com.examhelper.billing.QuotaService;
+import com.examhelper.billing.StopReasonArbiter;
 import com.examhelper.config.ExamHelperProperties;
 import com.examhelper.llm.LlmClient;
+
+import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
@@ -19,6 +22,7 @@ import com.examhelper.review.ReviewFinding;
 import com.examhelper.review.ReviewRules;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
+import com.examhelper.web.ApiException;
 import com.examhelper.write.MemoryCompressor;
 import com.examhelper.write.MemoryCompressor.SectionMemory;
 import com.examhelper.write.PromptBuilder;
@@ -61,11 +65,12 @@ public class GenerateService {
     private final ExamHelperProperties props;
     private final PromptBuilder promptBuilder;
     private final QuotaService quotaService;
+    private final StopReasonArbiter arbiter;
     private final java.util.concurrent.ExecutorService executor;
 
     public GenerateService(Db db, LlmClient llm, LlmReviewer llmReviewer, GuideAssembler assembler,
                            ExamHelperProperties props, PromptBuilder promptBuilder,
-                           QuotaService quotaService,
+                           QuotaService quotaService, StopReasonArbiter arbiter,
                            @Qualifier("generateExecutor") java.util.concurrent.ExecutorService executor) {
         this.db = db;
         this.llm = llm;
@@ -74,6 +79,7 @@ public class GenerateService {
         this.props = props;
         this.promptBuilder = promptBuilder;
         this.quotaService = quotaService;
+        this.arbiter = arbiter;
         this.executor = executor;
     }
 
@@ -101,9 +107,10 @@ public class GenerateService {
         }
         PlanSpec spec = ScopeParser.parse(request, chapters.size(), props.plan().defaultDepth());
         List<Chapter> scoped = new ArrayList<>();
-        for (int i = 0; i < chapters.size(); i++) {
-            if (spec.includes(i + 1)) {
-                scoped.add(chapters.get(i));
+        for (Chapter chapter : chapters) {
+            int number = KnowledgeMap.chapterNumber(chapter.name());
+            if (spec.allChapters() || (number > 0 && spec.includes(number))) {
+                scoped.add(chapter);
             }
         }
         if (scoped.isEmpty()) {
@@ -136,7 +143,7 @@ public class GenerateService {
             budget = Math.max(800, budget / 2);
         }
         Set<String> keywords = Retriever.keywords(request);
-        int maxChunks = Math.max(1, props.retrieve().maxChunksPerChapter());
+        int maxChunks = maxChunksForDepth(props.retrieve().maxChunksPerChapter(), spec.depth());
         List<PlanChapter> result = new ArrayList<>();
         for (Chapter chapter : chapters) {
             Retriever.Result picked = Retriever.select(chapter.chunks(), keywords, budget, maxChunks);
@@ -144,6 +151,18 @@ public class GenerateService {
             result.add(new PlanChapter(chapter.name(), picked.chunkIds(), picked.estTokens(), citations));
         }
         return new Plan(llm.available() ? "llm" : "offline", result);
+    }
+
+    /** 每章块数上限随深度自适应：deep=3×基准，brief=基准/2，standard=基准。 */
+    static int maxChunksForDepth(int base, String depth) {
+        int safeBase = Math.max(1, base);
+        if ("deep".equals(depth)) {
+            return safeBase * 3;
+        }
+        if ("brief".equals(depth)) {
+            return Math.max(1, safeBase / 2);
+        }
+        return safeBase;
     }
 
     private String planJson(Plan plan, List<String> warnings, PlanSpec spec) {
@@ -210,31 +229,12 @@ public class GenerateService {
             String stopReason = null;
 
             for (int i = 0; i < plan.chapters().size(); i++) {
-                if (db.isTaskCancelRequested(taskId)) {
+                String candidate = taskStopCandidate(taskId, ownerId);
+                if (candidate != null) {
                     partial = true;
-                    stopReason = "USER_STOPPED";
-                    warnings.add("用户已停止生成，后续章节未生成");
-                    db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
-                    break;
-                }
-                if (quotaService.taskBudgetExceeded(taskId)) {
-                    partial = true;
-                    if (stopReason == null) {
-                        stopReason = "BUDGET_EXHAUSTED";
-                    }
-                    warnings.add("已达到单任务 token 预算，后续章节未生成");
-                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "TASK_BUDGET_EXCEEDED", 0);
-                    break;
-                }
-                try {
-                    quotaService.requireMin(ownerId);
-                } catch (com.examhelper.web.ApiException e) {
-                    partial = true;
-                    if (stopReason == null) {
-                        stopReason = "QUOTA_EXHAUSTED";
-                    }
-                    warnings.add("今日额度不足，后续章节未生成");
-                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "DAILY_QUOTA_EXCEEDED", 0);
+                    stopReason = candidate;
+                    warnings.add(stopWarning(candidate));
+                    recordStopEvent(taskId, candidate);
                     break;
                 }
                 PlanChapter cp = plan.chapters().get(i);
@@ -293,11 +293,14 @@ public class GenerateService {
                 memories.add(memory);
             }
 
-            if (!partial && db.isTaskCancelRequested(taskId)) {
-                partial = true;
-                stopReason = "USER_STOPPED";
-                warnings.add("用户已停止生成，任务按部分完成收尾");
-                db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
+            if (!partial) {
+                String candidate = db.pendingTaskStopReason(taskId);
+                if (candidate != null) {
+                    partial = true;
+                    stopReason = candidate;
+                    warnings.add(stopWarning(candidate));
+                    recordStopEvent(taskId, candidate);
+                }
             }
 
             String html = assembler.assemble(course, task, db.listSections(taskId), docs, plan.chapters());
@@ -307,18 +310,65 @@ public class GenerateService {
 
             Plan finalPlan = new Plan(llmSections > 0 ? "llm" : "offline", plan.chapters());
             db.setTaskOutput(taskId, out.toString());
-            db.setTaskPlan(taskId, planJson(finalPlan, warnings, null));
-            db.setTaskTokensUsed(taskId, db.totalTokens(taskId).total());
+            PlanSpec finalSpec = ScopeParser.parse(task.request(), plan.chapters().size(),
+                    task.depth() == null ? props.plan().defaultDepth() : task.depth());
+            db.setTaskPlan(taskId, planJson(finalPlan, warnings, finalSpec));
+            int tokensUsed = db.totalTokens(taskId).total();
+            db.setTaskTokensUsed(taskId, tokensUsed);
             String finalStatus = partial ? "PARTIAL" : "DONE";
-            if (partial && stopReason != null) {
-                db.setTaskStopReason(taskId, stopReason);
-            }
-            db.setTaskStatus(taskId, finalStatus, null);
+            db.finishTask(taskId, finalStatus, null, stopReason, tokensUsed,
+                    System.currentTimeMillis());
             log.info("任务完成 {}，状态 {}，章节 {}，LLM 章节 {}，warning {}",
                     taskId, finalStatus, plan.chapters().size(), llmSections, warnings.size());
         } catch (Exception e) {
             log.error("生成任务失败 {}", taskId, e);
-            db.setTaskStatus(taskId, "FAILED", e.getMessage() == null ? e.toString() : e.getMessage());
+            db.finishTask(taskId, "FAILED",
+                    e.getMessage() == null ? e.toString() : e.getMessage(), null,
+                    db.totalTokens(taskId).total(), System.currentTimeMillis());
+        }
+    }
+
+    /** 章节边界统一仲裁入口：用户停止优先，其次预算，最后共享日额度。 */
+    private String taskStopCandidate(String taskId, String ownerId) {
+        String pending = db.pendingTaskStopReason(taskId);
+        if (pending != null) {
+            return pending;
+        }
+        StopReason requested = null;
+        if (db.isTaskCancelRequested(taskId)) {
+            requested = StopReason.USER_STOPPED;
+        } else if (quotaService.taskBudgetExceeded(taskId)) {
+            requested = StopReason.BUDGET_EXHAUSTED;
+        } else {
+            try {
+                quotaService.requireMin(ownerId);
+            } catch (ApiException e) {
+                requested = StopReason.QUOTA_EXHAUSTED;
+            }
+        }
+        if (requested == null) {
+            return null;
+        }
+        arbiter.requestTaskStop(taskId, requested);
+        return db.pendingTaskStopReason(taskId);
+    }
+
+    private static String stopWarning(String reason) {
+        return switch (reason) {
+            case "USER_STOPPED" -> "用户已停止生成，后续章节未生成";
+            case "BUDGET_EXHAUSTED" -> "已达到单任务 token 预算，后续章节未生成";
+            default -> "今日额度不足，后续章节未生成";
+        };
+    }
+
+    private void recordStopEvent(String taskId, String reason) {
+        switch (reason) {
+            case "USER_STOPPED" ->
+                    db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
+            case "BUDGET_EXHAUSTED" ->
+                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "TASK_BUDGET_EXCEEDED", 0);
+            default ->
+                    db.insertTaskEvent(taskId, "QUOTA", "WARN", "DAILY_QUOTA_EXCEEDED", 0);
         }
     }
 

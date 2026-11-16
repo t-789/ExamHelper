@@ -1,7 +1,9 @@
 package com.examhelper.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -9,6 +11,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.examhelper.model.Models.IndexJobRow;
+import com.examhelper.model.Models.TaskRow;
+import com.examhelper.store.Db;
 import com.examhelper.support.StubLlmServer;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -81,8 +86,12 @@ class QuotaFlowTest {
     @Autowired
     MockMvc mvc;
 
+    @Autowired
+    Db db;
+
     @Test
     void realUsageFeedsQuotaAndTaskBudgetStopsWithPartial() throws Exception {
+        int baseCalls = resetStub(1450, 1408, 5779);
         String admin = adminCookie();
         String code = issueCode(admin);
         String userCookie = register("quota01", code);
@@ -112,12 +121,134 @@ class QuotaFlowTest {
         }
         assertTrue(hasUserTrace, "agent_trace 应记录 user_id");
 
+        TaskRow dbTask = db.getTask(taskId);
+        assertEquals("PARTIAL", dbTask.status());
+        assertEquals("BUDGET_EXHAUSTED", dbTask.stopReason(),
+                "DB stop_reason 必须是唯一预算原因");
+        assertEquals(7229, dbTask.tokensUsed(), "已发生用量必须保留");
+        assertEquals(1, db.listSections(taskId).size(), "已生成章节必须保留");
+        assertEquals(1, db.listTraces(taskId).size(), "预算耗尽后不得新增 trace");
+        assertEquals(baseCalls + 1, stub.calls(), "预算耗尽后不得发起新的 Writer 调用");
+        assertTrue(warnings(task).contains("预算"), "未生成章节应标注预算不足");
+        assertFalse(warnings(task).contains("额度不足"), "两类原因不得并存");
+
         mvc.perform(get("/api/tasks/{id}/guide", taskId).cookie(cookieOf(userCookie)))
                 .andExpect(status().isOk());
     }
 
     @Test
+    void dailyQuotaExhaustionStopsRemainingSectionsAndKeepsGeneratedOnes() throws Exception {
+        int baseCalls = resetStub(150, 0, 50);
+        String admin = adminCookie();
+        String code = issueCode(admin);
+        String userCookie = register("quota03", code);
+        String userId = me(userCookie).path("id").asText();
+        setBudget(admin, userId, 300);
+
+        String courseId = createCourse(userCookie, "日额度耗尽课程");
+        uploadAndWait(userCookie, courseId);
+        String taskId = createTask(userCookie, courseId);
+
+        JsonNode task = awaitTask(userCookie, taskId, "PARTIAL", 90);
+        assertEquals("QUOTA_EXHAUSTED", task.path("task").path("stopReason").asText());
+
+        TaskRow dbTask = db.getTask(taskId);
+        assertEquals("PARTIAL", dbTask.status());
+        assertEquals("QUOTA_EXHAUSTED", dbTask.stopReason(), "DB stop_reason 必须是唯一额度原因");
+        assertEquals(200, dbTask.tokensUsed(), "第一章实际用量只累计一次");
+        assertEquals(1, db.listSections(taskId).size(), "已生成章节必须保留");
+        assertEquals(1, db.listTraces(taskId).size(), "后续章节不得新增 Writer trace");
+        assertEquals(baseCalls + 1, stub.calls(), "额度耗尽后不得发起新的 Writer 调用");
+        assertEquals(2, task.path("plan").path("chapters").size(), "计划仍保留全部章节");
+        assertTrue(warnings(task).contains("额度不足"), "未生成章节应标注额度不足");
+        assertFalse(warnings(task).contains("预算"), "两类原因不得并存");
+
+        JsonNode quota = Json.MAPPER.readTree(getBody(userCookie, "/api/me/quota"));
+        assertEquals(200, quota.path("usedToday").asLong());
+        mvc.perform(get("/api/tasks/{id}/guide", taskId).cookie(cookieOf(userCookie)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void adminResetClearsFastTableButKeepsTracesAndHistoricalPartial() throws Exception {
+        resetStub(150, 0, 50);
+        String admin = adminCookie();
+        String code = issueCode(admin);
+        String userCookie = register("quota04", code);
+        String userId = me(userCookie).path("id").asText();
+        setBudget(admin, userId, 300);
+
+        String courseId = createCourse(userCookie, "充值后历史课程");
+        uploadAndWait(userCookie, courseId);
+        String taskId = createTask(userCookie, courseId);
+        awaitTask(userCookie, taskId, "PARTIAL", 90);
+
+        TaskRow before = db.getTask(taskId);
+        int traceCount = db.listTraces(taskId).size();
+        assertEquals("QUOTA_EXHAUSTED", before.stopReason());
+
+        mvc.perform(post("/api/admin/users/{id}/quota/reset", userId)
+                        .cookie(cookieOf(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
+        assertEquals(0, Json.MAPPER.readTree(getBody(userCookie, "/api/me/quota"))
+                .path("usedToday").asLong(), "充值后当日快表用量归零");
+
+        TaskRow after = db.getTask(taskId);
+        assertEquals("PARTIAL", after.status(), "历史 PARTIAL 状态不得改写");
+        assertEquals("QUOTA_EXHAUSTED", after.stopReason(), "历史停止原因不得改写");
+        assertEquals(before.tokensUsed(), after.tokensUsed());
+        assertEquals(before.finishedAt(), after.finishedAt());
+        assertEquals(traceCount, db.listTraces(taskId).size(), "充值不得删除历史 trace");
+    }
+
+    @Test
+    void firstCandidateWinsWhenStopQuotaBudgetAndNaturalDoneRace() throws Exception {
+        int baseCalls = resetStub(1500, 0, 500);
+        // 生成执行器单线程，用桩延迟把首章调用固定在途，让停止/额度/预算同时逼近。
+        stub.delayMs(1000);
+        String admin = adminCookie();
+        String code = issueCode(admin);
+        String userCookie = register("quota05", code);
+        String userId = me(userCookie).path("id").asText();
+        setBudget(admin, userId, 100000);
+
+        String courseA = createCourse(userCookie, "竞态课程A");
+        uploadAndWait(userCookie, courseA, 2);
+        String taskA = createTask(userCookie, courseA);
+
+        long deadline = System.currentTimeMillis() + 30000;
+        while (System.currentTimeMillis() < deadline && stub.calls() < baseCalls + 1) {
+            Thread.sleep(20);
+        }
+        assertEquals(baseCalls + 1, stub.calls(), "首章调用必须已在途");
+
+        JsonNode cancel = Json.MAPPER.readTree(mvc.perform(
+                        post("/api/tasks/{id}/cancel", taskA).cookie(cookieOf(userCookie)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertEquals("ACCEPTED", cancel.path("controlResult").asText(),
+                "首章在途时用户停止必须被接受");
+        setBudget(admin, userId, 0);
+
+        awaitTask(userCookie, taskA, "PARTIAL", 60);
+
+        TaskRow a = db.getTask(taskA);
+        assertEquals("PARTIAL", a.status());
+        assertEquals("USER_STOPPED", a.stopReason(), "用户候选是唯一胜出原因");
+        assertEquals(1, db.listSections(taskA).size(), "已生成章节必须保留");
+        assertEquals(1, db.listTraces(taskA).size());
+        assertEquals(1L, db.listTaskEvents(taskA).stream()
+                .filter(e -> "CANCEL".equals(e.phase())).count(), "停止事件只能有一条");
+        assertEquals(baseCalls + 1, stub.calls(), "停止后不得发起新的 Writer 调用");
+        assertFalse(warnings(awaitTask(userCookie, taskA, "PARTIAL", 10))
+                .contains("预算"), "预算候选不得覆盖首个用户原因");
+    }
+
+    @Test
     void insufficientQuotaRejectsTaskCreation() throws Exception {
+        resetStub(1450, 1408, 5779);
         String admin = adminCookie();
         String code = issueCode(admin);
         String userCookie = register("quota02", code);
@@ -147,6 +278,67 @@ class QuotaFlowTest {
         assertEquals("QUOTA_EXCEEDED",
                 Json.MAPPER.readTree(resp.getContentAsString(StandardCharsets.UTF_8))
                         .path("code").asText());
+    }
+
+    @Test
+    void cancellingCourseAGenerationLeavesBothIndexesRunning() throws Exception {
+        resetStub(10, 0, 5);
+        stub.delayByKind(StubLlmServer.AgentKind.INDEXER, 1200)
+                .delayByKind(StubLlmServer.AgentKind.WRITER, 300);
+        try {
+            String admin = adminCookie();
+            String code = issueCode(admin);
+            String userCookie = register("quota06", code);
+
+            String courseA = createCourse(userCookie, "并行索引生成A");
+            uploadAndWait(userCookie, courseA, 2);
+            String courseB = createCourse(userCookie, "并行索引生成B");
+            uploadAndWait(userCookie, courseB, 2);
+
+            startIndex(userCookie, courseA);
+            startIndex(userCookie, courseB);
+            awaitCondition("两门课程索引必须同时在途", 10_000,
+                    () -> stub.calls(StubLlmServer.AgentKind.INDEXER) >= 2);
+            JsonNode indexABefore = Json.MAPPER.readTree(getBody(userCookie,
+                    "/api/courses/" + courseA + "/index-status"));
+            JsonNode indexBBefore = Json.MAPPER.readTree(getBody(userCookie,
+                    "/api/courses/" + courseB + "/index-status"));
+            assertEquals("RUNNING", indexABefore.path("status").asText());
+            assertEquals("RUNNING", indexBBefore.path("status").asText());
+
+            String taskA = createTask(userCookie, courseA);
+            awaitCondition("A 生成首章必须已在途", 10_000,
+                    () -> stub.calls(StubLlmServer.AgentKind.WRITER) >= 1);
+            JsonNode cancel = Json.MAPPER.readTree(mvc.perform(
+                            post("/api/tasks/{id}/cancel", taskA)
+                                    .cookie(cookieOf(userCookie)))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertEquals("ACCEPTED", cancel.path("controlResult").asText());
+
+            JsonNode task = awaitTask(userCookie, taskA, "PARTIAL", 60);
+            assertEquals("USER_STOPPED", task.path("task").path("stopReason").asText());
+
+            awaitIndexDone(userCookie, courseA, 90);
+            awaitIndexDone(userCookie, courseB, 90);
+            JsonNode indexAAfter = Json.MAPPER.readTree(getBody(userCookie,
+                    "/api/courses/" + courseA + "/index-status"));
+            JsonNode indexBAfter = Json.MAPPER.readTree(getBody(userCookie,
+                    "/api/courses/" + courseB + "/index-status"));
+            assertEquals("DONE", indexAAfter.path("status").asText(),
+                    "取消 A 的生成不得影响 A 索引");
+            assertEquals("DONE", indexBAfter.path("status").asText());
+            assertEquals(indexABefore.path("runId").asText(),
+                    indexAAfter.path("runId").asText(), "索引 run 不得被重启或替换");
+            assertEquals(indexBBefore.path("runId").asText(),
+                    indexBAfter.path("runId").asText());
+            IndexJobRow jobA = db.currentIndexJob(courseA);
+            assertEquals("DONE", jobA.status());
+            assertNull(jobA.stopReason());
+        } finally {
+            stub.clearKindDelays();
+            stub.delayMs(0);
+        }
     }
 
     private String issueCode(String adminCookie) throws Exception {
@@ -192,7 +384,50 @@ class QuotaFlowTest {
     }
 
     private void uploadAndWait(String token, String courseId) throws Exception {
-        byte[] zip = buildZip();
+        uploadAndWait(token, courseId, 2);
+    }
+
+    private void startIndex(String token, String courseId) throws Exception {
+        mvc.perform(post("/api/courses/{id}/index", courseId).cookie(cookieOf(token)))
+                .andExpect(status().isOk());
+    }
+
+    private void awaitIndexDone(String token, String courseId, int maxSeconds) throws Exception {
+        long deadline = System.currentTimeMillis() + maxSeconds * 1000L;
+        String current = "";
+        while (System.currentTimeMillis() < deadline) {
+            JsonNode node = Json.MAPPER.readTree(getBody(token,
+                    "/api/courses/" + courseId + "/index-status"));
+            current = node.path("status").asText();
+            if ("DONE".equals(current)) {
+                return;
+            }
+            assertFalse("FAILED".equals(current) || "PARTIAL".equals(current),
+                    "索引未正常完成: " + node);
+            Thread.sleep(200);
+        }
+        throw new AssertionError("索引等待超时，当前状态: " + current);
+    }
+
+    private static void awaitCondition(String message, long timeoutMs,
+                                       java.util.function.BooleanSupplier condition) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(message);
+            }
+        }
+        throw new AssertionError(message);
+    }
+
+    private void uploadAndWait(String token, String courseId, int chapters) throws Exception {
+        byte[] zip = buildZip(chapters);
         mvc.perform(multipart("/api/courses/{id}/upload", courseId)
                         .file(new MockMultipartFile("file", "materials.zip", "application/zip", zip))
                         .cookie(cookieOf(token)))
@@ -251,13 +486,41 @@ class QuotaFlowTest {
         return new Cookie("EH_SESSION", token);
     }
 
-    private static byte[] buildZip() throws Exception {
+    /** 每个测试重置共享桩，避免上一条用例的屏障、延迟与 usage 串扰。 */
+    private static int resetStub(int prompt, int cacheHit, int completion) {
+        stub.barrier(1);
+        stub.delaySequence();
+        stub.delayMs(0);
+        stub.clearKindDelays();
+        stub.usage(prompt, cacheHit, completion);
+        return stub.calls();
+    }
+
+    private void setBudget(String admin, String userId, long budget) throws Exception {
+        mvc.perform(put("/api/admin/users/{id}/budget", userId)
+                        .cookie(cookieOf(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dailyBudgetTokens\":" + budget + "}"))
+                .andExpect(status().isOk());
+    }
+
+    private static String warnings(JsonNode task) {
+        StringBuilder text = new StringBuilder();
+        for (JsonNode warning : task.path("warnings")) {
+            text.append(warning.asText()).append('|');
+        }
+        return text.toString();
+    }
+
+    private static byte[] buildZip(int chapters) throws Exception {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream();
              ZipOutputStream zip = new ZipOutputStream(out)) {
             addDocx(zip, "chap1/第一节.docx", "第一章 随机事件与概率",
                     "定义：概率是随机事件发生可能性的度量，记作 P(A)，取值在 0 与 1 之间。");
-            addDocx(zip, "chap2/第二节.docx", "第二章 条件概率",
-                    "定义：条件概率描述在事件 B 已发生的条件下事件 A 发生的可能性。");
+            if (chapters >= 2) {
+                addDocx(zip, "chap2/第二节.docx", "第二章 条件概率",
+                        "定义：条件概率描述在事件 B 已发生的条件下事件 A 发生的可能性。");
+            }
             return out.toByteArray();
         }
     }

@@ -18,7 +18,7 @@ export default {
   name: 'task-state',
   tests: [
     ['五种任务状态与未知状态', () => {
-      equal(projectTaskState('PENDING').label, '排队中');
+      equal(projectTaskState('PENDING').label, '等待生成');
       equal(projectTaskState('RUNNING').label, '生成中');
       equal(projectTaskState('DONE').canOpenGuide, true);
       equal(projectTaskState('PARTIAL').canOpenGuide, true);

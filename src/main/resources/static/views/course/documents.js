@@ -1,4 +1,4 @@
-import { h, replaceChildren } from '../../components/feedback.js';
+import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { DOCUMENT_STATUS, formatNumber } from '../../model.js';
 
 const STATUS_ORDER = ['OK', 'LOW_TEXT', 'SKIPPED', 'ERROR', 'PROCESSING'];
@@ -7,6 +7,44 @@ function statusBadge(status) {
   const key = STATUS_ORDER.includes(status) ? status : 'SKIPPED';
   const className = key === 'OK' ? 'ok' : key === 'LOW_TEXT' ? 'low' : key === 'ERROR' ? 'err' : key === 'PROCESSING' ? 'run' : 'skip';
   return h('span', { className: `badge ${className}`, text: DOCUMENT_STATUS[key] || key });
+}
+
+/** 仅 ERROR 且后端确认来源存在、无活动重试时提供重试入口。 */
+export function isRetryAvailable(document) {
+  if (!document) return false;
+  const status = String(document.status || '').toUpperCase();
+  const retryStatus = String(document.retryStatus || '').toUpperCase();
+  return status === 'ERROR' && document.retryable === true && retryStatus !== 'RETRYING';
+}
+
+export function isRetryInProgress(document) {
+  return Boolean(document && String(document.retryStatus || '').toUpperCase() === 'RETRYING');
+}
+
+export function retryButtonLabel(retrying) {
+  return retrying ? '重试中…' : '重试';
+}
+
+export function retryCompletionText(document) {
+  const status = String(document && document.retryStatus || '').toUpperCase();
+  if (status === 'OK') return '重试成功，资料已恢复';
+  if (status === 'LOW_TEXT') return '重试完成，但文本不足，仍需 OCR';
+  if (status === 'ERROR') return '重试仍未成功，请查看失败原因';
+  return '重试完成';
+}
+
+export function applyDocumentUpdate(documents, fresh) {
+  const list = Array.isArray(documents) ? documents : [];
+  if (!fresh || !fresh.id) return list;
+  let replaced = false;
+  const next = list.map(document => {
+    if (document && document.id === fresh.id) {
+      replaced = true;
+      return fresh;
+    }
+    return document;
+  });
+  return replaced ? next : [...next, fresh];
 }
 
 export function documentSections(documents) {
@@ -20,7 +58,7 @@ export function documentSections(documents) {
   return groups;
 }
 
-export function documentRow(document) {
+export function documentRow(document, options = {}) {
   const meta = [
     document.ext ? String(document.ext).toUpperCase() : '',
     document.pages ? `${formatNumber(document.pages)} 页` : '',
@@ -37,9 +75,30 @@ export function documentRow(document) {
     children.push(h('span', { className: 'badge low', text: `${formatNumber(document.lowTextPages)} 页低文本` }));
   }
   if (document.skipReason) {
-    children.push(h('span', { className: 'muted small', text: document.skipReason }));
+    children.push(h('span', { className: 'muted small', text: `失败原因：${document.skipReason}` }));
   }
-  return h('div', { className: 'doc-item' }, children);
+  if (document.lastRetryError && document.lastRetryError !== document.skipReason) {
+    children.push(h('span', { className: 'muted small', text: `最近重试：${document.lastRetryError}` }));
+  }
+  if (isRetryInProgress(document)) {
+    children.push(h('span', { className: 'badge run', text: '重试中' }));
+  }
+  if (isRetryAvailable(document)) {
+    const retrying = Boolean(options.retrying);
+    children.push(h('button', {
+      type: 'button',
+      className: 'small',
+      text: retryButtonLabel(retrying),
+      disabled: retrying,
+      onclick: event => {
+        event.stopPropagation();
+        if (typeof options.onRetry === 'function') options.onRetry(document);
+      }
+    }));
+  } else if (document.status === 'ERROR' && document.retryHint) {
+    children.push(h('span', { className: 'muted small', text: document.retryHint }));
+  }
+  return h('div', { className: 'doc-item', 'data-doc-id': document.id || '' }, children);
 }
 
 export function renderDocuments(container, documents, options = {}) {
@@ -51,35 +110,160 @@ export function renderDocuments(container, documents, options = {}) {
     }));
     return;
   }
-  replaceChildren(container, h('div', { className: 'doc-list' }, list.map(documentRow)));
+  replaceChildren(container, h('div', { className: 'doc-list' }, list.map(document => {
+    const rowOptions = options.rowOptions || {};
+    const retrying = typeof rowOptions.isRetrying === 'function'
+      ? rowOptions.isRetrying(document)
+      : rowOptions.retrying;
+    return documentRow(document, { ...rowOptions, retrying });
+  })));
 }
 
-export function renderDocumentsWithFilters(container, documents) {
-  const list = Array.isArray(documents) ? documents : [];
-  const groups = documentSections(list);
-  const warnCount = groups.LOW_TEXT.length + groups.SKIPPED.length + groups.ERROR.length;
+/**
+ * 重试期间只以 1000ms 查询目标文档，不轮询全量 documents 清单。
+ * 结束条件由 retryStatus 决定：不再是 RETRYING 即停止。
+ */
+export function pollRetriedDocument(options = {}) {
+  const { polling, api, courseId, docId, onUpdate, onDone } = options;
+  return polling.start(`doc-retry:${docId}`, async () => {
+    let fresh;
+    try {
+      fresh = await api.getDocument(courseId, docId);
+    } catch (error) {
+      const status = Number(error && error.status || 0);
+      if (status === 404 || status === 410) {
+        if (typeof onDone === 'function') onDone(null, error);
+        return false;
+      }
+      throw error;
+    }
+    if (typeof onUpdate === 'function') onUpdate(fresh);
+    if (isRetryInProgress(fresh)) return undefined;
+    if (typeof onDone === 'function') onDone(fresh);
+    return false;
+  });
+}
+
+function idempotencyKey(documentId) {
+  const cryptoImpl = globalThis.crypto;
+  if (cryptoImpl && typeof cryptoImpl.randomUUID === 'function') return cryptoImpl.randomUUID();
+  return `retry-${String(documentId || 'doc')}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+export function renderDocumentsWithFilters(container, documents, options = {}) {
+  let list = Array.isArray(documents) ? documents : [];
+  const retrying = new Set();
+  const groups = () => documentSections(list);
+  const warnCount = () => {
+    const current = groups();
+    return current.LOW_TEXT.length + current.SKIPPED.length + current.ERROR.length;
+  };
   const listHost = h('div', { className: 'doc-list-host' });
   const filters = h('div', { className: 'filters', role: 'group', 'aria-label': '资料状态筛选' });
+  const summary = h('span', { className: 'muted small' });
   let active = 'ALL';
 
-  const options = [
-    { key: 'ALL', label: `全部 ${list.length}` },
-    { key: 'OK', label: `已解析 ${groups.OK.length}` },
-    { key: 'LOW_TEXT', label: `低文本 ${groups.LOW_TEXT.length}` },
-    { key: 'SKIPPED', label: `已跳过 ${groups.SKIPPED.length}` },
-    { key: 'ERROR', label: `失败 ${groups.ERROR.length}` }
+  function drawSummary() {
+    const current = groups();
+    summary.textContent = `共 ${formatNumber(list.length)} 份 · 可用 ${formatNumber(current.OK.length)} · 需注意 ${formatNumber(warnCount())}`;
+  }
+
+  const filterOptions = [
+    { key: 'ALL', label: '全部' },
+    { key: 'OK', label: '已解析' },
+    { key: 'LOW_TEXT', label: '低文本' },
+    { key: 'SKIPPED', label: '已跳过' },
+    { key: 'ERROR', label: '失败' }
   ];
 
   function draw() {
+    const current = groups();
     const filtered = active === 'ALL' ? list : list.filter(document => document.status === active);
-    renderDocuments(listHost, filtered, { emptyText: '该分类下没有文件。' });
+    renderDocuments(listHost, filtered, {
+      emptyText: '该分类下没有文件。',
+      rowOptions: {
+        onRetry: retryDocument,
+        isRetrying: document => retrying.has(document.id),
+        retrying: undefined
+      }
+    });
     Array.from(filters.children).forEach(button => {
+      const count = button.dataset.status === 'ALL' ? list.length : (current[button.dataset.status] || []).length;
+      button.textContent = `${filterOptions.find(item => item.key === button.dataset.status).label} ${count}`;
       button.classList.toggle('active', button.dataset.status === active);
       button.setAttribute('aria-pressed', button.dataset.status === active ? 'true' : 'false');
     });
+    drawSummary();
   }
 
-  options.forEach(option => {
+  function updateDocument(fresh) {
+    if (!fresh) return;
+    list = applyDocumentUpdate(list, fresh);
+    if (isRetryInProgress(fresh)) retrying.add(fresh.id);
+    else retrying.delete(fresh.id);
+    draw();
+  }
+
+  async function retryDocument(document) {
+    if (!isRetryAvailable(document) || !options.api) return;
+    const docId = document.id;
+    if (retrying.has(docId)) return;
+    retrying.add(docId);
+    draw();
+    let response;
+    try {
+      response = await options.api.retryDocument(
+        document.courseId,
+        docId,
+        idempotencyKey(docId)
+      );
+    } catch (error) {
+      retrying.delete(docId);
+      toast((error && error.message) || '重试请求失败，请稍后再试');
+      await refreshDocument(document.courseId, docId);
+      draw();
+      return;
+    }
+    if (response && response.document) updateDocument(response.document);
+    const started = response && isRetryInProgress(response.document);
+    if (!started) {
+      retrying.delete(docId);
+      toast(retryCompletionText(response && response.document));
+      draw();
+      return;
+    }
+    if (options.polling) {
+      pollRetriedDocument({
+        polling: options.polling,
+        api: options.api,
+        courseId: document.courseId,
+        docId,
+        onUpdate: updateDocument,
+        onDone: fresh => {
+          retrying.delete(docId);
+          if (fresh) {
+            updateDocument(fresh);
+            toast(retryCompletionText(fresh));
+          } else {
+            draw();
+            toast('目标资料已不可访问，已停止重试查询');
+          }
+        }
+      });
+    }
+  }
+
+  async function refreshDocument(courseId, docId) {
+    if (!options.api || typeof options.api.getDocument !== 'function') return;
+    try {
+      const fresh = await options.api.getDocument(courseId, docId);
+      updateDocument(fresh);
+    } catch (error) {
+      // 读取失败不伪造新状态，保留原列表。
+    }
+  }
+
+  filterOptions.forEach(option => {
     const button = h('button', {
       type: 'button',
       className: 'small',
@@ -96,10 +280,7 @@ export function renderDocumentsWithFilters(container, documents) {
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
       h('h2', { text: '资料清单' }),
-      h('span', {
-        className: 'muted small',
-        text: `共 ${formatNumber(list.length)} 份 · 可用 ${formatNumber(groups.OK.length)} · 需注意 ${formatNumber(warnCount)}`
-      })
+      summary
     ]),
     filters,
     listHost

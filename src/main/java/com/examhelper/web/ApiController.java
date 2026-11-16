@@ -3,11 +3,18 @@ package com.examhelper.web;
 import com.examhelper.agent.GenerateService;
 import com.examhelper.agent.KnowledgeMap;
 import com.examhelper.billing.TokenMeter;
+import com.examhelper.model.DomainEnums.ControlResult;
+import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.config.ExamHelperProperties;
+import com.examhelper.config.IndexBudgetProperties;
 import com.examhelper.index.ExamBlueprintBuilder;
 import com.examhelper.index.IndexService;
 import com.examhelper.index.KnowledgeMapBuilder;
+import com.examhelper.ingest.CourseContentGuard;
+import com.examhelper.ingest.DocumentRetryService;
+import com.examhelper.ingest.ImportSourceStorage;
 import com.examhelper.ingest.IngestService;
+import com.examhelper.ingest.UploadStorage;
 import com.examhelper.llm.LlmClient;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
@@ -18,6 +25,11 @@ import com.examhelper.model.Models.TaskRow;
 import com.examhelper.model.Models.UserRow;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
+import com.examhelper.web.dto.DocumentRetryResponse;
+import com.examhelper.web.dto.DocumentView;
+import com.examhelper.web.dto.IndexStartResponse;
+import com.examhelper.web.dto.IndexStatusResponse;
+import com.examhelper.web.dto.TaskCancelResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -38,6 +50,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -53,27 +66,43 @@ public class ApiController {
     private final GenerateService generate;
     private final LlmClient llm;
     private final ExamHelperProperties props;
+    private final IndexBudgetProperties indexBudget;
     private final IndexService indexService;
     private final KnowledgeMapBuilder mapBuilder;
     private final ExamBlueprintBuilder blueprintBuilder;
     private final TokenMeter tokenMeter;
     private final CurrentUser currentUser;
+    private final com.examhelper.billing.StopReasonArbiter stopArbiter;
+    private final CourseContentGuard contentGuard;
+    private final UploadStorage uploadStorage;
+    private final DocumentRetryService documentRetry;
+    private final ImportSourceStorage sourceStorage;
 
     public ApiController(Db db, IngestService ingest, GenerateService generate,
                          LlmClient llm, ExamHelperProperties props,
+                         IndexBudgetProperties indexBudget,
                          IndexService indexService, KnowledgeMapBuilder mapBuilder,
                          ExamBlueprintBuilder blueprintBuilder, TokenMeter tokenMeter,
-                         CurrentUser currentUser) {
+                         CurrentUser currentUser,
+                         com.examhelper.billing.StopReasonArbiter stopArbiter,
+                         CourseContentGuard contentGuard, UploadStorage uploadStorage,
+                         DocumentRetryService documentRetry, ImportSourceStorage sourceStorage) {
         this.tokenMeter = tokenMeter;
         this.db = db;
         this.ingest = ingest;
         this.generate = generate;
         this.llm = llm;
         this.props = props;
+        this.indexBudget = indexBudget;
         this.indexService = indexService;
         this.mapBuilder = mapBuilder;
         this.blueprintBuilder = blueprintBuilder;
         this.currentUser = currentUser;
+        this.stopArbiter = stopArbiter;
+        this.contentGuard = contentGuard;
+        this.uploadStorage = uploadStorage;
+        this.documentRetry = documentRetry;
+        this.sourceStorage = sourceStorage;
     }
 
     // ---------------- 基础 ----------------
@@ -87,7 +116,10 @@ public class ApiController {
         resp.put("modelPro", props.llm().modelPro());
         resp.put("modelFlash", props.llm().modelFlash());
         resp.put("indexBatchSize", props.index().batchSize());
-        resp.put("indexConcurrency", props.index().concurrency());
+        resp.put("indexConcurrency", indexService.indexConcurrency());
+        resp.put("activeIndexCount", indexService.activeIndexCount());
+        resp.put("indexQueueCount", indexService.indexQueueCount());
+        resp.put("indexTaskTokenBudget", indexBudget.taskTokenBudget());
         resp.put("reviewMaxRewrite", props.review().maxRewrite());
         resp.put("quotaEnabled", props.quota().enabled());
         resp.put("authEnabled", authEnabled());
@@ -162,14 +194,41 @@ public class ApiController {
     @DeleteMapping("/courses/{id}")
     public Map<String, Object> deleteCourse(@PathVariable String id) {
         requireCourse(id);
+        // 文件系统无法与 SQLite 同事务：先收集会话与来源键，DB 提交后清理。
+        List<String> uploadIds = db.listUploadSessionIds(id);
+        List<String> sourceKeys = db.listRetrySourceKeys(id);
         db.deleteCourse(id);
+        uploadIds.forEach(uploadStorage::deleteSessionFiles);
+        sourceStorage.deleteAll(sourceKeys);
         return Map.of("deleted", true);
     }
 
     @GetMapping("/courses/{id}/documents")
-    public List<DocumentRow> documents(@PathVariable String id) {
+    public List<DocumentView> documents(@PathVariable String id) {
         requireCourse(id);
-        return db.listDocuments(id);
+        List<DocumentView> views = new ArrayList<>();
+        for (DocumentRow doc : db.listDocuments(id)) {
+            views.add(documentRetry.view(doc));
+        }
+        return views;
+    }
+
+    @GetMapping("/courses/{id}/documents/{docId}")
+    public DocumentView document(@PathVariable String id, @PathVariable String docId) {
+        requireCourse(id);
+        DocumentRow doc = db.getDocument(docId);
+        if (doc == null || !id.equals(doc.courseId())) {
+            throw ApiException.notFound("资料不存在");
+        }
+        return documentRetry.view(doc);
+    }
+
+    @PostMapping("/courses/{id}/documents/{docId}/retry")
+    public DocumentRetryResponse retryDocument(
+            @PathVariable String id, @PathVariable String docId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
+        requireCourseOwner(id);
+        return documentRetry.retry(id, docId, requestKey);
     }
 
     @GetMapping("/courses/{id}/import-status")
@@ -199,6 +258,7 @@ public class ApiController {
         if (!name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
             throw new IllegalArgumentException("目前上传接口只接受 zip 压缩包");
         }
+        contentGuard.assertStable(id);
         ingest.importZipAsync(id, file);
         return Map.of("started", true, "fileName", name);
     }
@@ -254,24 +314,19 @@ public class ApiController {
     // ---------------- 索引与知识地图 ----------------
 
     @PostMapping("/courses/{id}/index")
-    public Map<String, Object> index(@PathVariable String id) {
+    public IndexStartResponse index(@PathVariable String id) {
         requireCourse(id);
-        IndexService.IndexState state = indexService.start(id);
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("jobId", state.jobId());
-        resp.put("totalChunks", db.listChunks(id).size());
-        resp.put("mode", state.mode());
-        return resp;
+        return indexService.start(id);
     }
 
     @GetMapping("/courses/{id}/index-status")
-    public IndexService.IndexState indexStatus(@PathVariable String id) {
+    public IndexStatusResponse indexStatus(@PathVariable String id) {
         requireCourse(id);
         return indexService.state(id);
     }
 
     @PostMapping("/courses/{id}/index/cancel")
-    public IndexService.IndexState cancelIndex(@PathVariable String id) {
+    public IndexStatusResponse cancelIndex(@PathVariable String id) {
         requireCourseOwner(id);
         return indexService.stop(id);
     }
@@ -314,8 +369,8 @@ public class ApiController {
     }
 
     @PatchMapping("/courses/{id}/documents/{docId}")
-    public DocumentRow patchDocument(@PathVariable String id, @PathVariable String docId,
-                                     @RequestBody Map<String, String> body) {
+    public DocumentView patchDocument(@PathVariable String id, @PathVariable String docId,
+                                      @RequestBody Map<String, String> body) {
         requireCourse(id);
         DocumentRow doc = db.getDocument(docId);
         if (doc == null || !id.equals(doc.courseId())) {
@@ -326,7 +381,7 @@ public class ApiController {
             throw new IllegalArgumentException("role 必须是 LECTURE / EXAM / HOMEWORK / OTHER");
         }
         db.updateDocumentRole(docId, role);
-        return db.getDocument(docId);
+        return documentRetry.view(db.getDocument(docId));
     }
 
     // ---------------- 任务 ----------------
@@ -356,10 +411,31 @@ public class ApiController {
     }
 
     @PostMapping("/tasks/{id}/cancel")
-    public Map<String, Object> cancelTask(@PathVariable String id) {
+    public TaskCancelResponse cancelTask(@PathVariable String id) {
         requireTaskOwner(id);
-        db.requestTaskCancel(id);
-        return Map.of("taskId", id);
+        ControlResult result = stopArbiter.requestTaskStop(id, StopReason.USER_STOPPED);
+        TaskRow task = db.getTask(id);
+        StopReason stopReason = null;
+        if (task != null && "PARTIAL".equals(task.status())
+                && task.stopReason() != null && !task.stopReason().isBlank()) {
+            stopReason = StopReason.valueOf(task.stopReason());
+        }
+        return new TaskCancelResponse(id, result == ControlResult.ACCEPTED, result,
+                task == null ? null : task.status(), stopReason,
+                task == null ? null : task.error(), cancelMessage(result, task));
+    }
+
+    /** 不阻塞到章节结束：只回写首个候选与当前真实状态。 */
+    private static String cancelMessage(ControlResult result, TaskRow task) {
+        return switch (result) {
+            case ACCEPTED -> "已受理停止请求，将在当前章节完成后停止";
+            case ALREADY_REQUESTED -> "停止请求已受理，等待当前章节完成";
+            case ALREADY_PARTIAL -> "任务已部分完成，无需重复取消";
+            case ALREADY_DONE -> "任务已完成，无需取消";
+            case NOT_RUNNING -> task != null && "FAILED".equals(task.status())
+                    ? (task.error() == null || task.error().isBlank() ? "任务已失败" : task.error())
+                    : "任务未在运行，无需取消";
+        };
     }
 
     @GetMapping("/tasks/{id}")
@@ -378,6 +454,10 @@ public class ApiController {
         resp.put("traces", db.listTraces(id));
         resp.put("tokens", db.totalTokens(id));
         resp.put("baselineTokens", task.baselineTokens());
+        // 刷新后重建停止中间态；pending 候选保持内部，不进入接口。
+        Db.TaskControlState control = db.taskControlState(id);
+        resp.put("cancelRequested", control != null && control.cancelRequested());
+        resp.put("cancelRequestedAt", control == null ? null : control.cancelRequestedAt());
         resp.put("rawBaselineTokens", db.rawBaselineTokens(task.courseId()));
         String planJson = db.getTaskPlan(id);
         if (planJson != null && !planJson.isBlank()) {

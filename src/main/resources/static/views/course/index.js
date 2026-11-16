@@ -14,6 +14,7 @@ export async function renderCourse(ctx) {
   showLoading(host, '正在加载课程…');
 
   let payload;
+  let indexStatusError = null;
   try {
     const results = await Promise.all([
       api.get('/api/courses'),
@@ -21,7 +22,10 @@ export async function renderCourse(ctx) {
       api.get(`/api/courses/${courseId}/documents`).catch(() => []),
       api.get(`/api/courses/${courseId}/tasks`).catch(() => []),
       api.get(`/api/courses/${courseId}/import-status`).catch(() => null),
-      api.get(`/api/courses/${courseId}/index-status`).catch(() => null),
+      api.get(`/api/courses/${courseId}/index-status`).catch(error => {
+        indexStatusError = error;
+        return null;
+      }),
       api.get(`/api/courses/${courseId}/knowledge-map`).catch(() => null),
       api.get(`/api/courses/${courseId}/map`).catch(() => [])
     ]);
@@ -100,7 +104,11 @@ export async function renderCourse(ctx) {
   }
 
   try {
-    renderDocumentsWithFilters(sections.documents, payload.documents);
+    renderDocumentsWithFilters(sections.documents, payload.documents, {
+      api: ctx.api,
+      polling: ctx.polling,
+      onChanged: reload
+    });
   } catch (error) {
     replaceChildren(sections.documents, h('div', { className: 'notice notice-error', text: friendlyError(error).message }));
   }
@@ -108,6 +116,7 @@ export async function renderCourse(ctx) {
   try {
     renderIndexing(sections.indexing, ctx, course, {
       indexState: projectIndexState(payload.indexState || {}),
+      indexStatusError,
       onChanged: reload
     });
   } catch (error) {

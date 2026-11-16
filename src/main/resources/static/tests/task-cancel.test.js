@@ -1,7 +1,9 @@
 import { equal } from './assert.js';
 import {
   canCancelTask,
+  cancelResponseNotice,
   partialReasonText,
+  restoreTaskCancelState,
   stopReasonLabel,
   taskCancelLabel
 } from '../views/task/cancel-flow.js';
@@ -38,6 +40,37 @@ export default {
       equal(shouldShowSoftTimeout({ stopping: true, requestedAt: now - 29999, now }), false);
       equal(shouldShowSoftTimeout({ stopping: true, requestedAt: now - 30000, now }), true);
       equal(shouldShowSoftTimeout({ stopping: false, requestedAt: now - 40000, now }), false);
+    }],
+    ['刷新后按 cancelRequested/cancelRequestedAt 恢复中间态', () => {
+      const now = 3_000_000;
+      const restored = restoreTaskCancelState({
+        task: { status: 'RUNNING' },
+        cancelRequested: true,
+        cancelRequestedAt: now - 20000
+      }, now);
+      equal(restored.stopping, true);
+      equal(restored.requestedAt, now - 20000);
+      equal(restoreTaskCancelState({
+        task: { status: 'RUNNING' },
+        cancelRequested: true,
+        cancelRequestedAt: null
+      }, now).requestedAt, now);
+      equal(restoreTaskCancelState({
+        task: { status: 'DONE' },
+        cancelRequested: true,
+        cancelRequestedAt: now
+      }, now).stopping, false);
+      equal(restoreTaskCancelState({
+        task: { status: 'RUNNING' },
+        cancelRequested: false
+      }, now).stopping, false);
+    }],
+    ['停止响应按 controlResult 区分已完成/已部分完成', () => {
+      equal(cancelResponseNotice({ controlResult: 'ALREADY_DONE' }).message, '任务已完成，无需取消');
+      equal(cancelResponseNotice({ controlResult: 'ALREADY_PARTIAL' }).kind, 'partial');
+      equal(cancelResponseNotice({ controlResult: 'NOT_RUNNING', message: '任务未在运行，无需取消' }).kind, 'idle');
+      equal(cancelResponseNotice({ controlResult: 'ALREADY_REQUESTED' }).kind, 'requested');
+      equal(cancelResponseNotice({ controlResult: 'ACCEPTED' }).message, '已受理，将在当前章节完成后停止');
     }]
   ]
 };

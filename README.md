@@ -76,6 +76,11 @@ docker compose up -d --build
 | `EXAMHELPER_MODEL_PRO` | `deepseek-v4-pro` | 强档模型（Writer） |
 | `EXAMHELPER_LLM_MAX_RETRIES` | `3` | 429/5xx 指数退避重试次数 |
 | `EXAMHELPER_INDEX_BATCH` | `20` | 每批索引块数 |
+| `EXAMHELPER_INDEX_CONCURRENCY` | `3` | 全进程最大并行索引执行体数；同一课程仍只算一个执行体 |
+| `EXAMHELPER_INDEX_TASK_TOKEN_BUDGET` | `120000` | 索引逻辑任务预算，按 job 跨 run 累计，`0` 关闭；与生成侧 `EXAMHELPER_TASK_TOKEN_BUDGET` 完全独立 |
+| `EXAMHELPER_UPLOAD_CHUNK_SIZE` | `8MB` | 分片大小，服务端允许 1～16 MiB |
+| `EXAMHELPER_UPLOAD_SESSION_TTL_HOURS` | `24` | 未完成上传会话的过期小时数 |
+| `EXAMHELPER_UPLOAD_CLEANUP_INTERVAL_MINUTES` | `60` | 过期上传会话清理间隔（分钟） |
 | `EXAMHELPER_PLAN_BUDGET` | `4000` | 每章材料 token 预算 |
 | `EXAMHELPER_REVIEW_LLM` | `true` | 有 Key 时逐章 LLM 复核；置 `false` 只跑规则 |
 | `EXAMHELPER_REVIEW_MAX_REWRITE` | `1` | 致命问题打回上限（任务级） |
@@ -93,6 +98,11 @@ docker compose up -d --build
 | `EXAMHELPER_CSRF_ENABLED` | `true` | 写接口要求 `X-Requested-With: XMLHttpRequest` |
 | `EXAMHELPER_INVITE_BONUS_TOKENS` | `50000` | 发码未指定奖励时的默认日额度 |
 | `EXAMHELPER_INVITE_REQUIRED` | `true` | 注册是否必须携带邀请码 |
+
+> `.env` 不会被 Spring Boot 自动读取。本地运行需先 `source .env` 导出变量，或依赖 `application.yml` 中的
+> `spring.config.import: optional:file:.env[.properties]`；Docker Compose 通过 `env_file` 注入。
+> 修改环境变量后需重启应用。索引预算 `EXAMHELPER_INDEX_TASK_TOKEN_BUDGET` 与生成预算
+> `EXAMHELPER_TASK_TOKEN_BUDGET` 相互独立，不共用默认值、不合并用量。
 
 ## API 概览
 

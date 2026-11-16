@@ -1,5 +1,5 @@
 export function createPollingRegistry(options = {}) {
-  const interval = Number.isFinite(Number(options.interval)) ? Number(options.interval) : 3000;
+  const interval = Number.isFinite(Number(options.interval)) ? Number(options.interval) : 1000;
   const schedule = options.setTimeoutImpl || ((fn, ms) => setTimeout(fn, ms));
   const cancel = options.clearTimeoutImpl || (id => clearTimeout(id));
   const entries = new Map();

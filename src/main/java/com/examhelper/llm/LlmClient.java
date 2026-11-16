@@ -79,6 +79,13 @@ public class LlmClient {
      */
     public LlmResult chat(String userId, String taskId, String agent, String chapter, String tier,
                           String system, String user, boolean jsonMode, int maxTokens) {
+        return chat(userId, null, taskId, agent, chapter, tier, system, user, jsonMode, maxTokens);
+    }
+
+    /** indexRunId 仅用于索引 trace 关联；task_id（看板键）保持原口径。 */
+    public LlmResult chat(String userId, String indexRunId, String taskId, String agent,
+                          String chapter, String tier, String system, String user,
+                          boolean jsonMode, int maxTokens) {
         if (!available()) {
             throw new IllegalStateException("LLM 未配置 API Key，当前为离线模式");
         }
@@ -115,22 +122,27 @@ public class LlmClient {
                             "LLM 服务返回 " + resp.statusCode() + ": " + abbreviate(resp.body()));
                 }
                 if (resp.statusCode() >= 400) {
-                    trace(userId, taskId, agent, model, chapter, 0, 0, 0, latency, false,
+                    trace(userId, indexRunId, taskId, agent, model, chapter, 0, 0, 0, latency, false,
                             "HTTP_" + resp.statusCode(), requestId);
                     throw new IllegalArgumentException("LLM 请求失败 " + resp.statusCode() + ": "
                             + abbreviate(resp.body()));
                 }
                 JsonNode root = Json.MAPPER.readTree(resp.body());
                 String content = root.path("choices").path(0).path("message").path("content").asText("");
+                String finishReason = root.path("choices").path(0).path("finish_reason").asText("");
                 JsonNode usage = root.path("usage");
                 int prompt = usage.path("prompt_tokens").asInt(0);
                 int completion = usage.path("completion_tokens").asInt(0);
                 int cacheHit = usage.path("prompt_cache_hit_tokens").asInt(0);
-                trace(userId, taskId, agent, model, chapter, prompt, cacheHit, completion,
+                trace(userId, indexRunId, taskId, agent, model, chapter, prompt, cacheHit, completion,
                         latency, true, null, requestId);
-                log.info("LLM {}#{} model={} chapter={} prompt={} cacheHit={} completion={} {}ms",
+                log.info("LLM {}#{} model={} chapter={} prompt={} cacheHit={} completion={} finish={} {}ms",
                         agent, callSeq.incrementAndGet(), model, chapter, prompt, cacheHit,
-                        completion, latency);
+                        completion, finishReason.isEmpty() ? "unknown" : finishReason, latency);
+                if (content.isBlank()) {
+                    log.warn("LLM {} 返回空 content，finish_reason={}，completion={}（length 表示推理/输出 token 占满 max_tokens，可调大上限后重试）",
+                            agent, finishReason.isEmpty() ? "unknown" : finishReason, completion);
+                }
                 return new LlmResult(content, model, prompt, cacheHit, completion);
             } catch (IllegalArgumentException e) {
                 throw e;
@@ -138,7 +150,7 @@ public class LlmClient {
                 last = e;
                 long latency = System.currentTimeMillis() - start;
                 String code = errorCode(e);
-                trace(userId, taskId, agent, model, chapter, 0, 0, 0, latency, false, code, requestId);
+                trace(userId, indexRunId, taskId, agent, model, chapter, 0, 0, 0, latency, false, code, requestId);
                 log.warn("LLM 调用失败（第 {}/{} 次，{}）: {}", attempt, maxRetries, code, e.toString());
                 if (attempt < maxRetries) {
                     sleep(backoffMillis(attempt));
@@ -149,13 +161,14 @@ public class LlmClient {
                 + (last == null ? "unknown" : last.getMessage()), last);
     }
 
-    private void trace(String userId, String taskId, String agent, String model, String chapter,
+    private void trace(String userId, String indexRunId, String taskId, String agent,
+                       String model, String chapter,
                        int prompt, int cacheHit, int completion, long latency,
                        boolean success, String errorCode, String requestId) {
         try {
             db.inTransaction(() -> {
                 db.insertTrace(new TraceRow(taskId, userId, agent, model, prompt, cacheHit,
-                        completion, latency, chapter, success, errorCode, requestId));
+                        completion, latency, chapter, success, errorCode, requestId), indexRunId);
                 if (success && prompt + completion > 0) {
                     db.addUsage(userId, java.time.LocalDate.now().toString(),
                             prompt, cacheHit, completion, false);

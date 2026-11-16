@@ -30,11 +30,19 @@ examhelper:
     max-retries: ${EXAMHELPER_LLM_MAX_RETRIES:3}
   index:
     batch-size: ${EXAMHELPER_INDEX_BATCH:20}
+    # 全进程最大并行索引执行体数；同一课程仍只算一个执行体
     concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
+    # 索引逻辑任务预算，按 job 跨 run 累计；0 表示关闭，与生成侧预算完全独立
+    task-token-budget: ${EXAMHELPER_INDEX_TASK_TOKEN_BUDGET:120000}
     # auto：有 Key 时调用 flash，无 Key 时规则摘要
     llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
     # 推理 token 也计入 max_tokens，过小会导致 content 为空
     max-output-tokens: ${EXAMHELPER_INDEX_MAX_OUTPUT:6144}
+  upload:
+    # 服务端允许 1～16 MiB，会话创建后不可变更
+    chunk-size: ${EXAMHELPER_UPLOAD_CHUNK_SIZE:8MB}
+    session-ttl-hours: ${EXAMHELPER_UPLOAD_SESSION_TTL_HOURS:24}
+    cleanup-interval-minutes: ${EXAMHELPER_UPLOAD_CLEANUP_INTERVAL_MINUTES:60}
   plan:
     default-budget: ${EXAMHELPER_PLAN_BUDGET:4000}
     default-depth: ${EXAMHELPER_PLAN_DEPTH:standard}

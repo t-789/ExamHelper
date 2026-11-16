@@ -2,12 +2,20 @@ import { assert, deepEqual, equal } from './assert.js';
 import {
   computeTokenTotals,
   formatNumber,
+  indexActionErrorText,
+  indexInterruptedText,
+  indexLoadErrorText,
+  indexPartialText,
+  indexSnapshotWarning,
   isTerminalTaskStatus,
   isZipFileName,
+  normalizeIndexStatus,
   normalizeTaskStatus,
   projectChapters,
+  projectIndexState,
   projectTaskState,
   savingRate,
+  shouldStopIndexPolling,
   toFiniteNonNegative,
   validateCourseName,
   validateNonNegativeInteger,
@@ -113,6 +121,136 @@ export default {
       equal(errors.displayName, '请输入显示名称');
       equal(errors.password, '请输入密码');
       equal(errors.inviteCode, '请输入邀请码');
+    }],
+    ['INTERRUPTED 是非终态且不显示运行中', () => {
+      const state = projectIndexState({
+        status: 'INTERRUPTED',
+        phase: 'CHUNK_INDEX',
+        total: 20,
+        processed: 8,
+        runProcessed: 4,
+        totalFiles: 2,
+        processedFiles: 0,
+        failedFiles: 0,
+        fileProgressAvailable: true,
+        currentFiles: ['chap1/第一节.pptx'],
+        currentFileOverflow: 0,
+        mapComplete: false
+      });
+      equal(state.terminal, false);
+      equal(state.interrupted, true);
+      equal(state.running, false);
+      equal(state.canResume, true);
+      equal(state.fileProgress.available, true);
+      equal(indexInterruptedText(state), '可继续索引（已完成 8 个片段）');
+      equal(shouldStopIndexPolling(state), true);
+      equal(shouldStopIndexPolling(projectIndexState({ status: 'RUNNING' })), false);
+    }],
+    ['PARTIAL 按唯一停止原因投影文案', () => {
+      equal(indexPartialText('USER_STOPPED'), '部分完成（用户停止）');
+      equal(indexPartialText('QUOTA_EXHAUSTED'), '部分完成（额度耗尽）');
+      equal(indexPartialText('BUDGET_EXHAUSTED'), '部分完成（预算不足）');
+      equal(indexPartialText(''), '部分完成');
+      equal(indexPartialText(null), '部分完成');
+      const partial = projectIndexState({ status: 'PARTIAL', stopReason: 'QUOTA_EXHAUSTED' });
+      equal(partial.terminal, true);
+      equal(partial.partial, true);
+      equal(partial.running, false);
+      equal(partial.canResume, true);
+    }],
+    ['文件计数保留 overflow 并只取前三个路径', () => {
+      const state = projectIndexState({
+        status: 'RUNNING',
+        totalFiles: 4,
+        processedFiles: 1,
+        failedFiles: 1,
+        fileProgressAvailable: true,
+        currentFiles: ['a.pdf', 'b.pptx', 'c.pdf', 'd.pdf'],
+        currentFileOverflow: 1
+      });
+      equal(state.fileProgressAvailable, true);
+      equal(state.totalFiles, 4);
+      equal(state.processedFiles, 1);
+      equal(state.failedFiles, 1);
+      equal(state.currentFiles.length, 3);
+      equal(state.currentFileOverflow, 1);
+      equal(state.fileProgress.suspect, false);
+    }],
+    ['文件计数缺失/关闭/非法时回退不可用', () => {
+      const missing = projectIndexState({ status: 'RUNNING', fileProgressAvailable: true });
+      equal(missing.fileProgressAvailable, false);
+      equal(missing.fileProgress.suspect, true);
+      const disabled = projectIndexState({
+        status: 'RUNNING',
+        totalFiles: 5,
+        processedFiles: 2,
+        fileProgressAvailable: false
+      });
+      equal(disabled.fileProgressAvailable, false);
+      equal(disabled.fileProgress.suspect, false);
+      const zero = projectIndexState({
+        status: 'RUNNING',
+        totalFiles: 0,
+        processedFiles: 0,
+        fileProgressAvailable: true
+      });
+      equal(zero.fileProgressAvailable, false);
+      const overflow = projectIndexState({
+        status: 'RUNNING',
+        totalFiles: 3,
+        processedFiles: 9,
+        failedFiles: -1,
+        fileProgressAvailable: true
+      });
+      equal(overflow.fileProgressAvailable, false);
+      equal(overflow.processedFiles, 3);
+      equal(overflow.failedFiles, 0);
+      equal(overflow.fileProgress.suspect, true);
+    }],
+    ['快照 STALE/UNAVAILABLE/未知状态均提示未确认保存', () => {
+      const stale = projectIndexState({ status: 'RUNNING', snapshotStatus: 'STALE' });
+      equal(stale.snapshotSaved, false);
+      assert(indexSnapshotWarning(stale).includes('进度未确认保存'), '应提示未确认保存');
+      const unavailable = projectIndexState({ status: 'RUNNING', snapshotStatus: 'UNAVAILABLE' });
+      equal(unavailable.snapshotSaved, false);
+      const unknown = projectIndexState({ status: 'RUNNING', snapshotStatus: 'WHATEVER' });
+      equal(unknown.snapshotStatus, 'UNAVAILABLE');
+      const saved = projectIndexState({ status: 'RUNNING', snapshotStatus: 'SAVED' });
+      equal(saved.snapshotSaved, true);
+      equal(indexSnapshotWarning(saved), '');
+      equal(indexSnapshotWarning(projectIndexState({ status: 'RUNNING' })), '');
+    }],
+    ['DONE 但地图未完整按异常数据处理', () => {
+      const anomaly = projectIndexState({ status: 'DONE', mapComplete: false, mapVersion: 0 });
+      equal(anomaly.mapCompleteAnomaly, true);
+      equal(anomaly.terminal, true);
+      const done = projectIndexState({ status: 'DONE', mapComplete: true, mapVersion: 2 });
+      equal(done.mapCompleteAnomaly, false);
+      equal(done.mapVersion, 2);
+    }],
+    ['片段计数防御性归一化且不掩盖非法输入', () => {
+      const over = projectIndexState({ status: 'RUNNING', total: 5, processed: 99, runProcessed: 8 });
+      equal(over.processed, 5);
+      equal(over.runProcessed, 5);
+      equal(over.countsClamped, true);
+      const negative = projectIndexState({ status: 'RUNNING', total: 5, processed: -3, runProcessed: 'x' });
+      equal(negative.processed, 0);
+      equal(negative.runProcessed, 0);
+      equal(negative.countsClamped, true);
+      equal(Number.isNaN(negative.ratio), false);
+      equal(normalizeIndexStatus('interrupted'), 'INTERRUPTED');
+      equal(normalizeIndexStatus('WHAT'), 'IDLE');
+    }],
+    ['容量满、会话过期、预算续跑 409 文案映射', () => {
+      assert(indexActionErrorText({ status: 429, code: 'INDEX_CAPACITY_EXCEEDED' }).includes('当前并行索引较多'));
+      assert(indexActionErrorText({ status: 429, code: 'INDEX_CAPACITY_EXCEEDED' }).includes('排队中') === false);
+      equal(indexActionErrorText({ status: 410, code: 'UPLOAD_SESSION_EXPIRED' }), '上传会话已失效，请重新上传。');
+      assert(indexActionErrorText({ status: 409, code: 'INDEX_BUDGET_EXHAUSTED' }).includes('预算不足'));
+      assert(indexActionErrorText({ status: 409, code: 'INDEX_STOPPING' }).includes('正在停止'));
+      equal(indexActionErrorText({ status: 400, code: 'OTHER' }), '');
+      assert(indexLoadErrorText({ status: 503 }).includes('进度未确认保存'));
+      assert(indexLoadErrorText({ status: 503, code: 'INDEX_STATE_UNAVAILABLE' }).includes('重试读取'));
+      equal(indexLoadErrorText({ status: 404 }), '');
     }]
   ]
 };

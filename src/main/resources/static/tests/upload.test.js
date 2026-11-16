@@ -1,6 +1,8 @@
-import { equal } from './assert.js';
+import { equal, assert } from './assert.js';
 import { createStore } from '../store.js';
 import { isZipFileName, projectImportState } from '../model.js';
+import { renderUpload } from '../views/course/upload.js';
+import { textOf } from './fake-dom.js';
 
 export default {
   name: 'upload',
@@ -56,6 +58,26 @@ export default {
       equal(store.isPending('upload:c1'), false);
       equal(store.acquire('upload:c1'), true);
       store.release('upload:c1');
+    }],
+    ['上传界面只接受单个 zip 并保留整包入口', () => {
+      const container = document.createElement('section');
+      const ctx = {
+        api: {
+          listActiveUploadSessions: async () => [],
+          get: async () => ({})
+        },
+        store: createStore(),
+        polling: { start() {} }
+      };
+      renderUpload(container, ctx, { id: 'c1' }, {});
+      const input = container.querySelector('input[type=file]');
+      assert(input, '应渲染文件选择框');
+      equal(input.getAttribute('accept'), '.zip,application/zip');
+      equal(input.hasAttribute('multiple'), false);
+      const text = textOf(container);
+      assert(text.includes('分片上传并解析'), '应保留分片上传主路径');
+      assert(text.includes('整包上传（小文件）'), '应保留原整包上传');
+      assert(!text.includes('课件直传'), '不应出现单文件课件直传');
     }]
   ]
 };

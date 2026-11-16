@@ -1,8 +1,8 @@
 package com.examhelper.index;
 
-
 import com.examhelper.config.ExamHelperProperties;
 import com.examhelper.ingest.Chunker;
+import com.examhelper.index.IndexBatchCommitter.ChunkIndexChange;
 import com.examhelper.llm.LlmClient;
 import com.examhelper.llm.SchemaValidator;
 import com.examhelper.model.Models.ChunkRow;
@@ -10,21 +10,21 @@ import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
  * 块级索引：批量调用 flash 生成摘要/知识点/优先级；无 Key 或失败时回退规则摘要。
+ * 一批片段先在内存形成变更，再由 {@link IndexBatchCommitter} 单事务提交；
  * 已索引的块不重复处理，支持增量与断点续跑。
  */
 @Component
@@ -45,7 +45,21 @@ public class ChunkIndexer {
         default void onBatchStart(int batchIndex, List<String> files) {
         }
 
+        /** 批开始持久化回调：异常必须向上传播，不得被当作展示失败吞掉。 */
+        default void onBatchStart(int batchIndex, List<String> files, int overflow) {
+            onBatchStart(batchIndex, files);
+        }
+
+        /** 批完成持久化回调：本批成果已提交后写快照，异常必须向上传播。 */
         default void onBatchEnd(Delta delta) {
+        }
+
+        /**
+         * 批开始前的双闸门：读取持久化候选、日额度与任务预算。
+         * 返回 false 表示本批不得再发起 LLM 调用，于批次边界停止。
+         */
+        default boolean beforeBatch(int batchIndex) {
+            return true;
         }
 
         default boolean shouldStop() {
@@ -53,7 +67,14 @@ public class ChunkIndexer {
         }
     }
 
-    public record Delta(int processed, int failed, int promptTokens, int completionTokens) {
+    public record Delta(int processed, int failed, int promptTokens, int completionTokens,
+                        Set<String> failedDocumentIds) {
+        public Delta(int processed, int failed, int promptTokens, int completionTokens) {
+            this(processed, failed, promptTokens, completionTokens, Set.of());
+        }
+    }
+
+    private record FilePlan(List<String> preview, int overflow) {
     }
 
     private static final ProgressListener NOOP = new ProgressListener() {
@@ -70,15 +91,23 @@ public class ChunkIndexer {
     private final Db db;
     private final LlmClient llm;
     private final ExamHelperProperties props;
+    private final IndexBatchCommitter committer;
 
     public ChunkIndexer(Db db, LlmClient llm, ExamHelperProperties props) {
+        this(db, llm, props, new IndexBatchCommitter(db));
+    }
+
+    @Autowired
+    public ChunkIndexer(Db db, LlmClient llm, ExamHelperProperties props,
+                        IndexBatchCommitter committer) {
         this.db = db;
         this.llm = llm;
         this.props = props;
+        this.committer = committer;
     }
 
     public Result index(String courseId) {
-        return index(courseId, null, NOOP);
+        return index(courseId, null, null, NOOP);
     }
 
     public String mode() {
@@ -87,10 +116,15 @@ public class ChunkIndexer {
     }
 
     public Result index(String courseId, String ownerId) {
-        return index(courseId, ownerId, NOOP);
+        return index(courseId, ownerId, null, NOOP);
     }
 
     public Result index(String courseId, String ownerId, ProgressListener listener) {
+        return index(courseId, ownerId, null, listener);
+    }
+
+    public Result index(String courseId, String ownerId, String indexRunId,
+                        ProgressListener listener) {
         ProgressListener progress = listener == null ? NOOP : listener;
         List<ChunkRow> chunks = db.listChunks(courseId);
         Set<String> done = db.indexedChunkIds(courseId);
@@ -118,81 +152,95 @@ public class ChunkIndexer {
 
         for (int from = 0; from < todo.size(); from += batchSize) {
             batchIndex++;
-            if (shouldStop(progress)) {
+            if (!beforeBatch(progress, batchIndex) || shouldStop(progress)) {
                 stopped = true;
-                log.info("index stop requested course={} batch={}/{}", courseId, batchIndex, batchCount);
+                log.info("index batch stop course={} {} batch={}/{} processed={} reason=candidate",
+                        courseId, context(indexRunId), batchIndex, batchCount,
+                        chunks.size() - todo.size() + indexed);
                 break;
             }
             List<ChunkRow> batch = todo.subList(from, Math.min(todo.size(), from + batchSize));
-            List<String> files = currentFiles(batch, pathByDocument);
-            notifyBatchStart(progress, batchIndex, files);
-            log.info("index batch start course={} batch={}/{} chunks={} files={}",
-                    courseId, batchIndex, batchCount, batch.size(), describeFiles(files));
+            FilePlan plan = currentFiles(batch, pathByDocument);
+            notifyBatchStart(progress, batchIndex, plan.preview(), plan.overflow());
+            log.info("index batch start course={} {} batch={}/{} chunks={} files={}",
+                    courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
+                    summarize(plan));
 
             int deltaProcessed = 0;
             int deltaFailed = 0;
             int batchPromptTokens = 0;
             int batchCompletionTokens = 0;
-            boolean batchDone = false;
+            Set<String> failedDocuments = new LinkedHashSet<>();
+            List<ChunkIndexChange> changes;
             if (useLlm) {
                 try {
-                    LlmClient.LlmResult result = llm.chat(ownerId, "course:" + courseId, "Indexer",
-                            null, "flash", SYSTEM, buildUser(batch), true,
-                            props.index().maxOutputTokens());
+                    LlmClient.LlmResult result = llm.chat(ownerId, indexRunId,
+                            "course:" + courseId, "Indexer", null, "flash", SYSTEM,
+                            buildUser(batch), true, props.index().maxOutputTokens());
                     batchPromptTokens = result.promptTokens();
                     batchCompletionTokens = result.completionTokens();
                     promptTokens += batchPromptTokens;
                     completionTokens += batchCompletionTokens;
-                    int applied = applyLlm(batch, result.content());
-                    indexed += applied;
-                    deltaProcessed = applied;
-                    batchDone = true;
-                    log.info("index batch done course={} batch={}/{} chunks={} indexed={} files={}",
-                            courseId, batchIndex, batchCount, batch.size(), applied,
-                            describeFiles(files));
+                    changes = llmChanges(batch, result.content());
+                    deltaProcessed = changes.size();
+                    log.info("index batch done course={} {} batch={}/{} chunks={} indexed={} "
+                                    + "files={}", courseId, context(indexRunId), batchIndex,
+                            batchCount, batch.size(), changes.size(), summarize(plan));
                 } catch (Exception e) {
                     failed++;
                     deltaFailed = 1;
-                    log.warn("index batch failed course={} batch={}/{} files={} reason={}",
-                            courseId, batchIndex, batchCount, describeFiles(files),
-                            abbreviate(e.toString()));
+                    for (ChunkRow c : batch) {
+                        failedDocuments.add(c.documentId());
+                    }
+                    changes = ruleChanges(batch);
+                    deltaProcessed = changes.size();
+                    log.warn("index batch failed course={} {} batch={}/{} files={} reason={}",
+                            courseId, context(indexRunId), batchIndex, batchCount,
+                            summarize(plan), abbreviate(e.toString()));
                 }
+            } else {
+                changes = ruleChanges(batch);
+                deltaProcessed = changes.size();
+                log.info("index batch done course={} {} batch={}/{} chunks={} mode=rule files={}",
+                        courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
+                        summarize(plan));
             }
-            if (!batchDone) {
-                for (ChunkRow c : batch) {
-                    applyRule(c);
-                    indexed++;
-                    deltaProcessed++;
-                }
-                log.info("index batch done course={} batch={}/{} chunks={} mode=rule files={}",
-                        courseId, batchIndex, batchCount, batch.size(), describeFiles(files));
-            }
+            committer.commit(changes);
+            indexed += changes.size();
             notifyBatchEnd(progress, new Delta(deltaProcessed, deltaFailed,
-                    batchPromptTokens, batchCompletionTokens));
+                    batchPromptTokens, batchCompletionTokens, failedDocuments));
         }
         return new Result(useLlm ? "llm" : "offline", chunks.size(), indexed,
                 chunks.size() - todo.size(), failed, promptTokens, completionTokens, stopped);
     }
 
-    private static List<String> currentFiles(List<ChunkRow> batch, Map<String, String> pathByDocument) {
+    private static FilePlan currentFiles(List<ChunkRow> batch, Map<String, String> pathByDocument) {
         Set<String> files = new LinkedHashSet<>();
         for (ChunkRow chunk : batch) {
             String path = pathByDocument.get(chunk.documentId());
             if (path != null && !path.isBlank()) {
                 files.add(path);
             }
-            if (files.size() >= 3) {
-                break;
-            }
         }
-        return List.copyOf(files);
+        List<String> preview = files.stream().limit(3).toList();
+        return new FilePlan(List.copyOf(preview), Math.max(0, files.size() - preview.size()));
     }
 
-    private static String describeFiles(List<String> files) {
-        if (files == null || files.isEmpty()) {
+    private static String summarize(FilePlan plan) {
+        if (plan.preview().isEmpty()) {
             return "-";
         }
-        return String.join(",", files);
+        String joined = String.join(",", plan.preview());
+        int total = plan.preview().size() + plan.overflow();
+        return plan.overflow() > 0 ? joined + " 等 " + total + " 个文件" : joined;
+    }
+
+    /** 日志上下文：jobId 由索引编排层写入 MDC，runId 以实际执行 run 为准。 */
+    private static String context(String indexRunId) {
+        String jobId = MDC.get("jobId");
+        String runId = MDC.get("runId");
+        return "jobId=" + (jobId == null ? "-" : jobId)
+                + " runId=" + (runId == null ? (indexRunId == null ? "-" : indexRunId) : runId);
     }
 
     private static String abbreviate(String value) {
@@ -210,29 +258,21 @@ public class ChunkIndexer {
         }
     }
 
-    private static void notifyBatchStart(ProgressListener listener, int batchIndex, List<String> files) {
-        try {
-            listener.onBatchStart(batchIndex, files);
-        } catch (RuntimeException e) {
-            log.warn("index progress onBatchStart failed", e);
-        }
+    private static void notifyBatchStart(ProgressListener listener, int batchIndex,
+                                         List<String> files, int overflow) {
+        listener.onBatchStart(batchIndex, files, overflow);
     }
 
     private static void notifyBatchEnd(ProgressListener listener, Delta delta) {
-        try {
-            listener.onBatchEnd(delta);
-        } catch (RuntimeException e) {
-            log.warn("index progress onBatchEnd failed", e);
-        }
+        listener.onBatchEnd(delta);
     }
 
     private static boolean shouldStop(ProgressListener listener) {
-        try {
-            return listener.shouldStop();
-        } catch (RuntimeException e) {
-            log.warn("index progress shouldStop failed", e);
-            return false;
-        }
+        return listener.shouldStop();
+    }
+
+    private static boolean beforeBatch(ProgressListener listener, int batchIndex) {
+        return listener.beforeBatch(batchIndex);
     }
 
     private String buildUser(List<ChunkRow> batch) {
@@ -247,11 +287,11 @@ public class ChunkIndexer {
         return sb.toString();
     }
 
-    private int applyLlm(List<ChunkRow> batch, String content) {
+    private List<ChunkIndexChange> llmChanges(List<ChunkRow> batch, String content) {
         JsonNode root = SchemaValidator.parseObject(content);
         Map<String, ChunkRow> byId = new HashMap<>();
         batch.forEach(c -> byId.put(c.id(), c));
-        int applied = 0;
+        List<ChunkIndexChange> changes = new ArrayList<>();
         JsonNode items = root.path("items");
         int index = 0;
         for (JsonNode item : items) {
@@ -265,26 +305,33 @@ public class ChunkIndexer {
             }
             SchemaValidator.Validation validation = SchemaValidator.validateChunkIndex(item);
             if (!validation.valid()) {
-                applyRule(chunk);
-                applied++;
+                changes.add(ruleChange(chunk));
                 continue;
             }
             String summary = item.path("summary").asText("").strip();
             String priority = item.path("priority").asText("了解");
-            db.upsertChunkIndex(chunk.id(), summary,
-                    Json.write(item.path("knowledgePoints")), priority, "LLM");
-            db.updateChunkSummary(chunk.id(), summary, priority);
-            applied++;
+            changes.add(new ChunkIndexChange(chunk.id(), summary,
+                    Json.write(item.path("knowledgePoints")), priority, "LLM"));
         }
-        for (ChunkRow c : batch) {
-            if (applied == 0) {
-                applyRule(c);
-            }
+        if (changes.isEmpty()) {
+            return ruleChanges(batch);
         }
-        return applied == 0 ? batch.size() : applied;
+        return changes;
+    }
+
+    private static List<ChunkIndexChange> ruleChanges(List<ChunkRow> batch) {
+        List<ChunkIndexChange> changes = new ArrayList<>();
+        for (ChunkRow chunk : batch) {
+            changes.add(ruleChange(chunk));
+        }
+        return changes;
     }
 
     public void applyRule(ChunkRow chunk) {
+        committer.commit(List.of(ruleChange(chunk)));
+    }
+
+    private static ChunkIndexChange ruleChange(ChunkRow chunk) {
         String summary = chunk.summary();
         if (summary == null || summary.isBlank()) {
             summary = Chunker.summarize(chunk.text() == null ? "" : chunk.text());
@@ -304,8 +351,7 @@ public class ChunkIndexer {
                 break;
             }
         }
-        db.upsertChunkIndex(chunk.id(), summary, Json.write(points), priority, "RULE");
-        db.updateChunkSummary(chunk.id(), summary, priority);
+        return new ChunkIndexChange(chunk.id(), summary, Json.write(points), priority, "RULE");
     }
 
     /** 供索引 API 预检：返回尚未索引的块数。 */
@@ -318,16 +364,5 @@ public class ChunkIndexer {
             }
         }
         return count;
-    }
-
-    private ObjectNode summaryNode(ChunkRow c) {
-        ObjectNode node = Json.MAPPER.createObjectNode();
-        node.put("chunkId", c.id());
-        node.put("text", c.text());
-        return node;
-    }
-
-    private ArrayNode emptyArray() {
-        return Json.MAPPER.createArrayNode();
     }
 }

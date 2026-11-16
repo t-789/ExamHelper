@@ -93,6 +93,42 @@ export function createApiClient(options = {}) {
     },
     del(path) {
       return request(path, { method: 'DELETE' });
+    },
+    getDocument(courseId, docId) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/documents/${encodeURIComponent(docId)}`);
+    },
+    retryDocument(courseId, docId, idempotencyKey) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/documents/${encodeURIComponent(docId)}/retry`, {
+        method: 'POST',
+        json: {},
+        headers: idempotencyKey ? { 'Idempotency-Key': String(idempotencyKey) } : {}
+      });
+    },
+    createUploadSession(courseId, payload) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/upload-sessions`, {
+        method: 'POST',
+        json: payload
+      });
+    },
+    listActiveUploadSessions(courseId) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/upload-sessions?active=true`);
+    },
+    getUploadSession(courseId, uploadId) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/upload-sessions/${encodeURIComponent(uploadId)}`);
+    },
+    putUploadChunk(courseId, uploadId, chunkIndex, body, sha256) {
+      const headers = { 'Content-Type': 'application/octet-stream' };
+      if (sha256) headers['X-Chunk-SHA256'] = String(sha256);
+      return request(
+        `/api/courses/${encodeURIComponent(courseId)}/upload-sessions/${encodeURIComponent(uploadId)}/chunks/${Number(chunkIndex)}`,
+        { method: 'PUT', body, headers }
+      );
+    },
+    completeUploadSession(courseId, uploadId) {
+      return request(`/api/courses/${encodeURIComponent(courseId)}/upload-sessions/${encodeURIComponent(uploadId)}/complete`, {
+        method: 'POST',
+        json: {}
+      });
     }
   };
 }

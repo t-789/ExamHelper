@@ -13,7 +13,7 @@ export const DOCUMENT_STATUS = Object.freeze({
 });
 
 export const TASK_STATUS = Object.freeze({
-  PENDING: '排队中',
+  PENDING: '等待生成',
   RUNNING: '生成中',
   DONE: '已完成',
   PARTIAL: '部分完成',
@@ -26,6 +26,30 @@ export const CHAPTER_STATE = Object.freeze({
   RUNNING: '生成中',
   DONE: '已完成',
   NOT_GENERATED: '未生成'
+});
+
+export const INDEX_STATUS = Object.freeze({
+  IDLE: '未建立索引',
+  RUNNING: '索引中',
+  INTERRUPTED: '已中断',
+  PARTIAL: '部分完成',
+  DONE: '已完成',
+  FAILED: '失败'
+});
+
+export const SNAPSHOT_STATUS = Object.freeze({
+  SAVED: '已保存',
+  STALE: '未确认保存',
+  UNAVAILABLE: '不可用'
+});
+
+const INDEX_STATUS_VALUES = new Set(Object.keys(INDEX_STATUS));
+const SNAPSHOT_STATUS_VALUES = new Set(Object.keys(SNAPSHOT_STATUS));
+
+export const STOP_REASON_TEXT = Object.freeze({
+  USER_STOPPED: '用户停止',
+  QUOTA_EXHAUSTED: '额度耗尽',
+  BUDGET_EXHAUSTED: '预算不足'
 });
 
 const TASK_STATUS_ALIASES = Object.freeze({
@@ -308,12 +332,55 @@ export function projectImportState(state) {
   };
 }
 
+export function normalizeIndexStatus(status) {
+  const value = String(status || '').toUpperCase();
+  return INDEX_STATUS_VALUES.has(value) ? value : 'IDLE';
+}
+
+/** 读取计数字段时保留“缺失 / 非法 / 合法”三态，避免把后端异常悄悄修正成 0。 */
+function readCount(value) {
+  if (value === undefined || value === null || value === '') {
+    return { present: false, valid: false, value: 0 };
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) {
+    return { present: true, valid: false, value: 0 };
+  }
+  return { present: true, valid: true, value: Math.floor(number) };
+}
+
+export function projectFileProgress(source = {}) {
+  const total = readCount(source.totalFiles);
+  const processed = readCount(source.processedFiles);
+  const failed = readCount(source.failedFiles);
+  const overflow = readCount(source.currentFileOverflow);
+  const flagAvailable = source.fileProgressAvailable === true;
+  const processedOverflow = processed.valid && total.valid && processed.value > total.value;
+  const failedOverflow = failed.present && failed.valid && total.valid && failed.value > total.value;
+  const countsValid = total.present && total.valid && total.value > 0
+    && processed.present && processed.valid && !processedOverflow
+    && (!failed.present || (failed.valid && !failedOverflow))
+    && (!overflow.present || overflow.valid);
+  const available = flagAvailable && countsValid;
+  return {
+    available,
+    totalFiles: total.value,
+    processedFiles: Math.min(total.value > 0 ? total.value : processed.value, processed.value),
+    failedFiles: total.value > 0 ? Math.min(total.value, failed.value) : failed.value,
+    currentFileOverflow: Math.max(0, overflow.value),
+    suspect: flagAvailable && !countsValid
+  };
+}
+
 export function projectIndexState(state) {
   const source = state || {};
-  const status = String(source.status || 'IDLE').toUpperCase();
-  const total = toFiniteInteger(source.total);
-  const processed = Math.min(total, toFiniteInteger(source.processed));
-  const runProcessed = toFiniteInteger(source.runProcessed);
+  const status = normalizeIndexStatus(source.status);
+  const totalInfo = readCount(source.total);
+  const processedInfo = readCount(source.processed);
+  const runProcessedInfo = readCount(source.runProcessed);
+  const total = totalInfo.value;
+  const processed = Math.min(total, processedInfo.value);
+  const runProcessed = Math.min(total, runProcessedInfo.value);
   const skipped = toFiniteInteger(source.skipped);
   const promptTokens = toFiniteNonNegative(
     source.promptTokens ?? source.prompt_tokens ?? 0
@@ -321,8 +388,19 @@ export function projectIndexState(state) {
   const completionTokens = toFiniteNonNegative(
     source.completionTokens ?? source.completion_tokens ?? 0
   );
+  const snapshotValue = String(source.snapshotStatus || 'SAVED').toUpperCase();
+  const snapshotStatus = SNAPSHOT_STATUS_VALUES.has(snapshotValue) ? snapshotValue : 'UNAVAILABLE';
+  const fileProgress = projectFileProgress(source);
+  const mapComplete = Boolean(source.mapComplete);
+  const currentFiles = Array.isArray(source.currentFiles)
+    ? source.currentFiles.filter(Boolean).map(String).slice(0, 3)
+    : [];
+  const stopReasonValue = String(source.stopReason || '').toUpperCase();
   return {
+    jobId: source.jobId ? String(source.jobId) : '',
+    runId: source.runId ? String(source.runId) : '',
     status,
+    statusLabel: INDEX_STATUS[status],
     phase: String(source.phase || status),
     total,
     processed,
@@ -330,24 +408,82 @@ export function projectIndexState(state) {
     skipped,
     failed: toFiniteInteger(source.failed),
     ratio: total > 0 ? Math.min(1, processed / total) : 0,
+    countsClamped: (processedInfo.present && (!processedInfo.valid || processedInfo.value > total))
+      || (totalInfo.present && !totalInfo.valid)
+      || (runProcessedInfo.present && (!runProcessedInfo.valid || runProcessedInfo.value > total)),
     promptTokens,
     completionTokens,
     hasTokenUsage: promptTokens > 0 || completionTokens > 0,
     mapVersion: toFiniteInteger(source.mapVersion),
-    mapComplete: Boolean(source.mapComplete),
-    currentFiles: Array.isArray(source.currentFiles)
-      ? source.currentFiles.filter(Boolean).map(String).slice(0, 3)
-      : [],
+    mapComplete,
+    mapCompleteAnomaly: status === 'DONE' && !mapComplete,
+    currentFiles,
+    currentFileOverflow: fileProgress.currentFileOverflow,
+    fileProgress,
+    totalFiles: fileProgress.totalFiles,
+    processedFiles: fileProgress.processedFiles,
+    failedFiles: fileProgress.failedFiles,
+    fileProgressAvailable: fileProgress.available,
     batchIndex: toFiniteInteger(source.batchIndex),
     batchCount: toFiniteInteger(source.batchCount),
     elapsedMs: toFiniteInteger(source.elapsedMs),
     stopRequested: Boolean(source.stopRequested),
-    stopReason: source.stopReason ? String(source.stopReason) : '',
+    stopReason: stopReasonValue,
+    snapshotStatus,
+    snapshotSaved: snapshotStatus === 'SAVED',
+    snapshotRevision: toFiniteInteger(source.snapshotRevision),
+    snapshotSavedAt: toFiniteInteger(source.snapshotSavedAt),
+    lastError: source.lastError ? String(source.lastError) : '',
     terminal: status === 'DONE' || status === 'FAILED' || status === 'PARTIAL',
     failedStatus: status === 'FAILED',
     partial: status === 'PARTIAL',
-    running: status === 'RUNNING'
+    interrupted: status === 'INTERRUPTED',
+    running: status === 'RUNNING',
+    canResume: status === 'INTERRUPTED' || status === 'PARTIAL',
+    executionActive: status === 'RUNNING'
   };
+}
+
+export function shouldStopIndexPolling(state) {
+  return Boolean(state && (state.terminal || state.interrupted));
+}
+
+export function indexPartialText(stopReason) {
+  const reason = String(stopReason || '').toUpperCase();
+  const label = STOP_REASON_TEXT[reason];
+  return label ? `部分完成（${label}）` : '部分完成';
+}
+
+export function indexInterruptedText(state) {
+  return `可继续索引（已完成 ${formatNumber(state && state.processed)} 个片段）`;
+}
+
+export function indexSnapshotWarning(state) {
+  if (!state || state.snapshotSaved !== false) return '';
+  return '进度未确认保存，已完成成果以系统对账为准；当前显示不代表已保存或已完成。';
+}
+
+export function indexLoadErrorText(error) {
+  const status = Number(error && error.status || 0);
+  const code = String(error && error.code || '').toUpperCase();
+  if (status === 503 || code === 'INDEX_STATE_UNAVAILABLE') {
+    return '进度状态暂时不可用，正在按原节奏重试读取；进度未确认保存，已完成成果以系统对账为准。';
+  }
+  return '';
+}
+
+export function indexActionErrorText(error) {
+  const status = Number(error && error.status || 0);
+  const code = String(error && error.code || '').toUpperCase();
+  if (code === 'QUOTA_EXCEEDED') return '今日额度不足，暂时无法继续索引。';
+  if (code === 'INDEX_CAPACITY_EXCEEDED') return '当前并行索引较多，请稍后重试。';
+  if (code === 'INDEX_BUDGET_EXHAUSTED') return '索引预算不足，无法继续；提高预算后可继续。';
+  if (code === 'INDEX_RUNNING') return '索引已在运行，正在刷新进度。';
+  if (code === 'INDEX_STOPPING') return '正在停止当前批次，请稍后继续索引。';
+  if (code === 'COURSE_CONTENT_CHANGING') return '课程资料正在变更，请稍后再试。';
+  if (code === 'UPLOAD_SESSION_EXPIRED' || status === 410) return '上传会话已失效，请重新上传。';
+  if (status === 429) return '当前并行索引较多，请稍后重试。';
+  return '';
 }
 
 export function quotaSummary(quota) {
