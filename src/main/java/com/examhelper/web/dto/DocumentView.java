@@ -28,7 +28,9 @@ public record DocumentView(
         DocumentRetryStatus retryStatus,
         int retryCount,
         String lastRetryError,
-        String retryHint
+        String retryHint,
+        boolean rebuildRequired,
+        long revision
 ) {
 
     public static final String SOURCE_MISSING_HINT = "原始文件未保留，请重新上传 zip";
@@ -57,7 +59,16 @@ public record DocumentView(
                 doc.rawChars(), doc.cleanChars(), doc.lowTextPages(), doc.skipReason(),
                 doc.status(), doc.estTokens(), doc.headerFooterLines(), doc.duplicatePages(),
                 retryable, retryStatus, info == null ? 0 : info.retryCount(),
-                latest == null ? null : latest.error(), retryHint);
+                latest == null ? null : latest.error(), retryHint, false, 0);
+    }
+
+    public static DocumentView withRebuild(DocumentView view, boolean rebuildRequired,
+                                           long revision) {
+        return new DocumentView(view.id(), view.courseId(), view.relPath(), view.ext(),
+                view.role(), view.pages(), view.rawChars(), view.cleanChars(), view.lowTextPages(),
+                view.skipReason(), view.status(), view.estTokens(), view.headerFooterLines(),
+                view.duplicatePages(), view.retryable(), view.retryStatus(), view.retryCount(),
+                view.lastRetryError(), view.retryHint(), rebuildRequired, revision);
     }
 
     private static boolean hasSourceKey(DocumentStorageInfo info) {

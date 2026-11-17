@@ -263,7 +263,7 @@ class UploadSessionRecoveryTest {
                 new ExamHelperProperties.Retrieve(8),
                 new ExamHelperProperties.Write(1024, 12000),
                 new ExamHelperProperties.Review(false, 0, 400, ""),
-                new ExamHelperProperties.Quota(false, 120000, 200000, 1),
+                new ExamHelperProperties.Quota(false, 120000, 200000, 1, 2000000),
                 new ExamHelperProperties.Baseline(0.7, 0.7),
                 new ExamHelperProperties.Auth(false, 168, 5, 15, "admin", "", 1200,
                         false, false),

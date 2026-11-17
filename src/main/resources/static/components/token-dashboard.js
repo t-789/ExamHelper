@@ -72,21 +72,7 @@ export function renderTokenDashboard(container, options = {}) {
     const view = tokenViewState(data, basis);
     const children = [
       h('div', { className: 'row space-between' }, [
-        h('h2', { text: scope === 'course' ? '课程 token 看板' : 'token 看板' }),
-        h('div', { className: 'filters', role: 'group', 'aria-label': '基线口径' }, [
-          h('button', {
-            type: 'button',
-            className: basis === 'CLEAN' ? 'small active' : 'small',
-            text: '清洗基线 CLEAN',
-            onclick: () => switchBasis('CLEAN')
-          }),
-          h('button', {
-            type: 'button',
-            className: basis === 'RAW' ? 'small active' : 'small',
-            text: '原始基线 RAW',
-            onclick: () => switchBasis('RAW')
-          })
-        ])
+        h('h2', { text: scope === 'course' ? '课程 token 看板' : 'token 看板' })
       ])
     ];
 
@@ -109,9 +95,7 @@ export function renderTokenDashboard(container, options = {}) {
       stat(formatNumber(view.output), '输出 tokens'),
       stat(formatNumber(view.total), '总消耗（输入+输出）'),
       stat(formatNumber(view.calls), '调用次数'),
-      stat(view.cacheRate === null ? '—' : formatPercent(view.cacheRate), '缓存命中率'),
-      stat(view.savingRate === null ? '—' : formatPercent(view.savingRate), basis === 'RAW' ? '相对 RAW 节省率' : '相对 CLEAN 节省率'),
-      stat(formatNumber(view.baseline), '全量基线 tokens')
+      stat(view.cacheRate === null ? '—' : formatPercent(view.cacheRate), '缓存命中率')
     ]));
 
     if (scope === 'course') {
@@ -121,12 +105,6 @@ export function renderTokenDashboard(container, options = {}) {
       }));
     }
 
-    if (view.savingRate !== null && view.savingRate < 0) {
-      children.push(h('div', { className: 'notice notice-warn' }, [
-        h('strong', { text: '实际消耗高于基线' }),
-        h('p', { className: 'notice-message', text: '当前结果保留了负节省率，没有截断为 0。' })
-      ]));
-    }
 
     if (view.byChapter.length) {
       children.push(h('h3', { text: '按章节' }));

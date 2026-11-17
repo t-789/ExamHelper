@@ -19,6 +19,7 @@ import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.DocumentStorageInfo;
 import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.examhelper.web.ApiException;
 import com.examhelper.web.dto.DocumentRetryResponse;
@@ -454,6 +455,7 @@ class DocumentRetryTest extends UploadTestSupport {
     }
 
     private TaskSnapshot generateTask(String cookie, String courseId) throws Exception {
+        TestIndexFixture.markDone(db, courseId);
         MvcResult created = mvc.perform(post("/api/courses/{c}/tasks", courseId)
                         .cookie(cookieOf(cookie))
                         .contentType(MediaType.APPLICATION_JSON)

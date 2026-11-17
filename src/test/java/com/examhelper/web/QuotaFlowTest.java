@@ -15,6 +15,7 @@ import com.examhelper.model.Models.IndexJobRow;
 import com.examhelper.model.Models.TaskRow;
 import com.examhelper.store.Db;
 import com.examhelper.support.StubLlmServer;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.Cookie;
@@ -90,7 +91,7 @@ class QuotaFlowTest {
     Db db;
 
     @Test
-    void realUsageFeedsQuotaAndTaskBudgetStopsWithPartial() throws Exception {
+    void realUsageFeedsQuotaWithoutTaskBudget() throws Exception {
         int baseCalls = resetStub(1450, 1408, 5779);
         String admin = adminCookie();
         String code = issueCode(admin);
@@ -101,17 +102,18 @@ class QuotaFlowTest {
         uploadAndWait(userCookie, courseId);
         String taskId = createTask(userCookie, courseId);
 
-        JsonNode task = awaitTask(userCookie, taskId, "PARTIAL", 90);
-        assertEquals("PARTIAL", task.path("task").path("status").asText());
+        JsonNode task = awaitTask(userCookie, taskId, "DONE", 90);
+        assertEquals("DONE", task.path("task").path("status").asText());
+        assertTrue(task.path("task").path("stopReason").isNull());
 
         String tokens = getBody(userCookie, "/api/tasks/" + taskId + "/tokens");
         JsonNode tokenNode = Json.MAPPER.readTree(tokens);
-        assertEquals(7229, tokenNode.path("actualTokens").asInt(), "1450 + 5779");
+        assertEquals(14458, tokenNode.path("actualTokens").asInt(), "两次 1450 + 5779");
         assertEquals(userId, tokenNode.path("userId").asText(), "看板应带 owner");
 
         JsonNode quota = Json.MAPPER.readTree(getBody(userCookie, "/api/me/quota"));
-        assertEquals(7229, quota.path("usedToday").asLong(), "额度口径与看板一致");
-        assertEquals(7229, quota.path("actualTokens").asLong());
+        assertEquals(14458, quota.path("usedToday").asLong(), "额度口径与看板一致");
+        assertEquals(14458, quota.path("actualTokens").asLong());
 
         boolean hasUserTrace = false;
         for (JsonNode trace : task.path("traces")) {
@@ -122,15 +124,13 @@ class QuotaFlowTest {
         assertTrue(hasUserTrace, "agent_trace 应记录 user_id");
 
         TaskRow dbTask = db.getTask(taskId);
-        assertEquals("PARTIAL", dbTask.status());
-        assertEquals("BUDGET_EXHAUSTED", dbTask.stopReason(),
-                "DB stop_reason 必须是唯一预算原因");
-        assertEquals(7229, dbTask.tokensUsed(), "已发生用量必须保留");
-        assertEquals(1, db.listSections(taskId).size(), "已生成章节必须保留");
-        assertEquals(1, db.listTraces(taskId).size(), "预算耗尽后不得新增 trace");
-        assertEquals(baseCalls + 1, stub.calls(), "预算耗尽后不得发起新的 Writer 调用");
-        assertTrue(warnings(task).contains("预算"), "未生成章节应标注预算不足");
-        assertFalse(warnings(task).contains("额度不足"), "两类原因不得并存");
+        assertEquals("DONE", dbTask.status());
+        assertNull(dbTask.stopReason(), "单任务预算已移除，不得产生预算停止原因");
+        assertEquals(14458, dbTask.tokensUsed(), "已发生用量必须保留");
+        assertEquals(2, db.listSections(taskId).size(), "两章均正常完成");
+        assertEquals(baseCalls + 2, stub.calls(), "两章各调用一次 Writer");
+        assertFalse(warnings(task).contains("预算"));
+        assertFalse(warnings(task).contains("额度不足"));
 
         mvc.perform(get("/api/tasks/{id}/guide", taskId).cookie(cookieOf(userCookie)))
                 .andExpect(status().isOk());
@@ -281,30 +281,25 @@ class QuotaFlowTest {
     }
 
     @Test
-    void cancellingCourseAGenerationLeavesBothIndexesRunning() throws Exception {
+    void cancellingGenerationLeavesCompletedIndexesUntouched() throws Exception {
         resetStub(10, 0, 5);
-        stub.delayByKind(StubLlmServer.AgentKind.INDEXER, 1200)
-                .delayByKind(StubLlmServer.AgentKind.WRITER, 300);
+        stub.delayByKind(StubLlmServer.AgentKind.WRITER, 300);
         try {
             String admin = adminCookie();
             String code = issueCode(admin);
             String userCookie = register("quota06", code);
 
-            String courseA = createCourse(userCookie, "并行索引生成A");
+            String courseA = createCourse(userCookie, "已完成索引课程A");
             uploadAndWait(userCookie, courseA, 2);
-            String courseB = createCourse(userCookie, "并行索引生成B");
+            String courseB = createCourse(userCookie, "已完成索引课程B");
             uploadAndWait(userCookie, courseB, 2);
 
-            startIndex(userCookie, courseA);
-            startIndex(userCookie, courseB);
-            awaitCondition("两门课程索引必须同时在途", 10_000,
-                    () -> stub.calls(StubLlmServer.AgentKind.INDEXER) >= 2);
             JsonNode indexABefore = Json.MAPPER.readTree(getBody(userCookie,
                     "/api/courses/" + courseA + "/index-status"));
             JsonNode indexBBefore = Json.MAPPER.readTree(getBody(userCookie,
                     "/api/courses/" + courseB + "/index-status"));
-            assertEquals("RUNNING", indexABefore.path("status").asText());
-            assertEquals("RUNNING", indexBBefore.path("status").asText());
+            assertEquals("DONE", indexABefore.path("status").asText());
+            assertEquals("DONE", indexBBefore.path("status").asText());
 
             String taskA = createTask(userCookie, courseA);
             awaitCondition("A 生成首章必须已在途", 10_000,
@@ -439,6 +434,7 @@ class QuotaFlowTest {
             String state = node.path("status").asText();
             if ("DONE".equals(state) || "FAILED".equals(state)) {
                 assertEquals("DONE", state, "导入失败: " + node);
+                TestIndexFixture.markDone(db, courseId);
                 return;
             }
             Thread.sleep(200);

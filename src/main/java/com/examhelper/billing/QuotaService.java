@@ -23,6 +23,9 @@ public class QuotaService {
                            long estimatedTokens, long remaining) {
     }
 
+    public record ServerSnapshot(long dailyLimit, long used, long remaining, String usageDate) {
+    }
+
     private final Db db;
     private final ExamHelperProperties props;
 
@@ -59,6 +62,13 @@ public class QuotaService {
                 used, actual, estimated, Math.max(0, effective - used));
     }
 
+    public ServerSnapshot serverSnapshot() {
+        long limit = props.quota() == null ? 0 : props.quota().serverDailyTokenLimit();
+        String date = LocalDate.now().toString();
+        long used = db.serverUsedTokensOn(date);
+        return new ServerSnapshot(limit, used, Math.max(0, limit - used), date);
+    }
+
     /** 入口校验：额度不足抛 429，调用方据此拒绝创建任务或索引。 */
     public void require(String userId, long required) {
         if (!enabled() || userId == null) {
@@ -69,17 +79,15 @@ public class QuotaService {
             throw new ApiException(429, "QUOTA_EXCEEDED", "今日额度不足",
                     Map.of("remaining", snapshot.remaining(), "required", required));
         }
+        ServerSnapshot server = serverSnapshot();
+        if (server.dailyLimit() > 0 && server.remaining() < required) {
+            throw new ApiException(429, "SERVER_QUOTA_EXCEEDED", "服务器今日总额度不足",
+                    Map.of("remaining", server.remaining(), "required", required));
+        }
     }
 
     public void requireMin(String userId) {
         require(userId, minRequired());
     }
 
-    public boolean taskBudgetExceeded(String taskId) {
-        if (!enabled()) {
-            return false;
-        }
-        int budget = props.quota().taskTokenBudget();
-        return budget > 0 && db.totalTokens(taskId).total() >= budget;
     }
-}

@@ -377,11 +377,12 @@ public class IngestService {
     private static String detectRole(String relPath) {
         String lower = relPath.toLowerCase(Locale.ROOT);
         if (lower.contains("真题") || lower.contains("exam") || lower.contains("试题")
+                || lower.contains("试卷") || lower.contains("考题") || lower.contains("题库")
                 || lower.contains("期末") || lower.contains("期中")) {
             return "EXAM";
         }
         if (lower.contains("作业") || lower.contains("homework") || lower.contains("习题")
-                || lower.contains("答案") || lower.contains("practice")) {
+                || lower.contains("练习") || lower.contains("答案") || lower.contains("practice")) {
             return "HOMEWORK";
         }
         return "LECTURE";

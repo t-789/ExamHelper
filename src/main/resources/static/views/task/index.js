@@ -5,9 +5,7 @@ import {
   computeTokenTotals,
   formatDateTime,
   formatNumber,
-  formatPercent,
-  isRunningTaskStatus,
-  savingRate
+  isRunningTaskStatus
 } from '../../model.js';
 import { renderChapters } from './chapters.js';
 import { taskStatusBadge, taskStatusNotice } from './status.js';
@@ -18,8 +16,7 @@ import { renderReview } from '../../components/review-list.js';
 
 function tokenSummary(detail) {
   const totals = computeTokenTotals(detail.tokens || {});
-  const baseline = Number(detail.baselineTokens || detail.task && detail.task.baselineTokens || 0);
-  const rate = savingRate(totals.total, baseline);
+
   return h('div', { className: 'card token-compact' }, [
     h('h2', { text: '本次 token 用量' }),
     h('div', { className: 'stats' }, [
@@ -39,13 +36,7 @@ function tokenSummary(detail) {
         h('div', { className: 'num', text: formatNumber(totals.total) }),
         h('div', { className: 'label', text: '总消耗（输入+输出）' })
       ])
-    ]),
-    h('p', {
-      className: 'muted small',
-      text: baseline > 0
-        ? `全量输入基线 ${formatNumber(baseline)} tokens · 节省 ${rate === null ? '—' : formatPercent(rate)}`
-        : '暂无全量基线，节省率将在资料解析后显示。'
-    })
+    ])
   ]);
 }
 

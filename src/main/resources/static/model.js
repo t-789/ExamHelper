@@ -372,6 +372,15 @@ export function projectFileProgress(source = {}) {
   };
 }
 
+export function indexGateMessage(state) {
+  const status = normalizeIndexStatus(state && state.status);
+  if (status === 'RUNNING') return '索引正在处理中，请等待完成后再生成复习资料。';
+  if (status === 'PARTIAL') return '索引未完整完成，请继续或重新索引后再生成复习资料。';
+  if (status === 'FAILED') return '上次索引失败，请重新索引后再生成复习资料。';
+  if (status === 'DONE') return '';
+  return '当前课程尚未建立索引，请先在课程页完成索引后再生成复习资料。';
+}
+
 export function projectIndexState(state) {
   const source = state || {};
   const status = normalizeIndexStatus(source.status);
@@ -493,13 +502,27 @@ export function quotaSummary(quota) {
   const remaining = source.remaining === undefined || source.remaining === null
     ? Math.max(0, limit - used)
     : toFiniteNonNegative(source.remaining);
+  const server = source.server || {};
+  const serverLimit = toFiniteNonNegative(server.dailyLimit);
+  const serverUsed = toFiniteNonNegative(server.used);
+  const serverRemaining = server.remaining === undefined || server.remaining === null
+    ? Math.max(0, serverLimit - serverUsed)
+    : toFiniteNonNegative(server.remaining);
   return {
     date: source.date ? String(source.date) : '',
     limit,
     used,
     remaining,
     ratio: limit > 0 ? Math.min(1, used / limit) : 0,
-    available: limit > 0 || used > 0 || remaining > 0
+    available: limit > 0 || used > 0 || remaining > 0,
+    server: {
+      date: server.date ? String(server.date) : '',
+      limit: serverLimit,
+      used: serverUsed,
+      remaining: serverRemaining,
+      ratio: serverLimit > 0 ? Math.min(1, serverUsed / serverLimit) : 0,
+      available: serverLimit > 0 || serverUsed > 0 || serverRemaining > 0
+    }
   };
 }
 

@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.examhelper.model.Models.TaskRow;
 import com.examhelper.store.Db;
 import com.examhelper.support.StubLlmServer;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -222,6 +223,7 @@ class TaskSoftTimeoutTest {
             JsonNode state = body(get("/api/courses/{id}/import-status", courseId));
             String status = state.path("status").asText();
             if ("DONE".equals(status)) {
+                TestIndexFixture.markDone(db, courseId);
                 return;
             }
             assertEquals(false, "FAILED".equals(status), "导入失败: " + state);

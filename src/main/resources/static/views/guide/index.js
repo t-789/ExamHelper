@@ -14,6 +14,46 @@ import { bindCitationLinks } from './citations.js';
 import { downloadHtml, guideFileName } from './download.js';
 import { partialReasonText, stopReasonLabel } from '../task/cancel-flow.js';
 
+let mathJaxLoader = null;
+const UNSAFE_LATEX = /\\(href|url|includegraphics|require|html|style|class|cssId)\b/;
+
+function ensureMathJax() {
+  if (window.MathJax && typeof window.MathJax.typesetPromise === 'function') {
+    return Promise.resolve(window.MathJax);
+  }
+  if (mathJaxLoader) return mathJaxLoader;
+  window.MathJax = {
+    tex: {
+      inlineMath: [['\\(', '\\)'], ['$', '$']],
+      displayMath: [['\\[', '\\]'], ['$$', '$$']]
+    },
+    svg: { fontCache: 'local' },
+    options: {
+      enableMenu: false,
+      skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+    },
+    startup: { typeset: false }
+  };
+  mathJaxLoader = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/mathjax/tex-svg.js';
+    script.async = true;
+    script.onload = () => resolve(window.MathJax);
+    script.onerror = () => reject(new Error('mathjax load failed'));
+    document.head.appendChild(script);
+  });
+  return mathJaxLoader;
+}
+
+function typesetGuide(shadow) {
+  const text = shadow && shadow.textContent ? shadow.textContent : '';
+  if (!text.includes('\\(') && !text.includes('\\[') && !text.includes('$')) return;
+  if (UNSAFE_LATEX.test(text)) return;
+  ensureMathJax()
+    .then(mathJax => mathJax.typesetPromise([shadow]))
+    .catch(() => {});
+}
+
 function courseNameFromTitle(title) {
   return String(title || '').replace(/\s*·\s*期末复习指南\s*$/, '').trim() || '复习指南';
 }
@@ -113,6 +153,7 @@ export async function renderGuide(ctx) {
   const state = projectTaskState(task.status);
   const contentHost = h('div', { className: 'guide-content' });
   const shadow = buildShadowContent(contentHost, cleanDoc);
+  typesetGuide(shadow);
 
   const matchInfo = h('span', { className: 'muted small', text: '' });
   const searchInput = h('input', {

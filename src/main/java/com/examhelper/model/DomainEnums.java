@@ -18,7 +18,47 @@ public final class DomainEnums {
 
     /** 仅最终 PARTIAL 暴露为 stopReason。 */
     public enum StopReason {
-        USER_STOPPED, QUOTA_EXHAUSTED, BUDGET_EXHAUSTED
+        USER_STOPPED, QUOTA_EXHAUSTED, SERVER_QUOTA_EXHAUSTED, BUDGET_EXHAUSTED;
+
+        public boolean allowedForNewWrite() {
+            return this != BUDGET_EXHAUSTED;
+        }
+    }
+
+    public enum PracticeMode {
+        NONE, EXACT, AT_LEAST, AT_MOST
+    }
+
+    public enum PracticeSourceKind {
+        BANK, SELF
+    }
+
+    public enum BankCategory {
+        EXAM, HOMEWORK
+    }
+
+    public enum PracticeProcessing {
+        ORIGINAL, ADAPTED
+    }
+
+    public enum AnswerOrigin {
+        SOURCE, MODEL_DERIVED
+    }
+
+    public enum PracticeMatchType {
+        CHAPTER_NUMBER, CHAPTER_NAME
+    }
+
+    public enum QuestionUnitStatus {
+        ACTIVE, SUPERSEDED
+    }
+
+    public enum ConsistencyStatus {
+        CURRENT, REBUILD_REQUIRED, REBUILDING
+    }
+
+    public enum RetrievalStatus {
+        EMPTY, OK, FAILED
     }
 
     /** 快照健康，不是业务状态。 */

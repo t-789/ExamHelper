@@ -90,6 +90,21 @@ class KnowledgeMapTest {
     }
 
     @Test
+    void excludesExamAndHomeworkFromReviewChapters() {
+        List<DocumentRow> docs = List.of(
+                doc("d1", "大学物理/3真空中的静电场.pdf"),
+                new DocumentRow("d2", "c", "大学物理/期末试卷.pdf", "pdf", "EXAM", 2, 100, 90, 0,
+                        "", "OK", 63, 0, 0),
+                new DocumentRow("d3", "c", "大学物理/力学习题课.pdf", "pdf", "HOMEWORK", 2, 100, 90, 0,
+                        "", "OK", 63, 0, 0)
+        );
+        List<ChunkRow> chunks = List.of(chunk("c1", "d1"), chunk("c2", "d2"), chunk("c3", "d3"));
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.buildReview(docs, chunks);
+        assertEquals(1, chapters.size());
+        assertEquals("第三章 真空中的静电场", chapters.get(0).name());
+    }
+
+    @Test
     void ignoresSkippedAndLowTextDocuments() {
         List<DocumentRow> docs = List.of(
                 new DocumentRow("d1", "c", "a.ppt", "ppt", "LECTURE", 3, 100, 80, 0, "", "OK", 56, 2, 0),

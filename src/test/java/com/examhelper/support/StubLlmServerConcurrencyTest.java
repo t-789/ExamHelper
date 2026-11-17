@@ -89,6 +89,47 @@ class StubLlmServerConcurrencyTest {
             assertEquals(2, content.path("citations").size(), "citations 应来自输入材料");
             assertEquals("S1", content.path("citations").get(0).asText());
             assertEquals("S2", content.path("citations").get(1).asText());
+            assertTrue(content.path("practices").isArray());
+            assertEquals(0, content.path("practices").size());
+        }
+    }
+
+    @Test
+    void writerPracticeSequenceAndPhysicalFailuresAreDeterministic() throws Exception {
+        String bank = "[{\"stem\":\"题库题\",\"answer\":\"答案\",\"analysis\":\"解析\","
+                + "\"sourceKind\":\"BANK\",\"bankCategory\":\"EXAM\",\"processing\":\"ORIGINAL\","
+                + "\"answerOrigin\":\"SOURCE\",\"pSlots\":[\"P1\"],\"sSlots\":[],"
+                + "\"identityText\":\"题库题\"}]";
+        String invalidSelf = "[{\"stem\":\"伪造题\",\"answer\":\"答案\",\"analysis\":\"解析\","
+                + "\"sourceKind\":\"SELF\",\"bankCategory\":\"EXAM\",\"processing\":\"ORIGINAL\","
+                + "\"answerOrigin\":\"MODEL_DERIVED\",\"pSlots\":[],\"sSlots\":[\"S1\"],"
+                + "\"identityText\":\"伪造题\"}]";
+        try (StubLlmServer stub = new StubLlmServer().requestAware()
+                .writerPracticesSequence(bank, invalidSelf)
+                .finishReasonSequence("stop", "length")) {
+            JsonNode first = Json.MAPPER.readTree(post(stub, requestJson(WRITER_SYSTEM, "[S1] [P1]")));
+            JsonNode second = Json.MAPPER.readTree(post(stub, requestJson(WRITER_SYSTEM, "[S1]")));
+
+            JsonNode firstContent = Json.MAPPER.readTree(contentOf(first.toString()));
+            assertEquals("stop", first.path("choices").path(0).path("finish_reason").asText());
+            assertEquals("BANK", firstContent.path("practices").path(0).path("sourceKind").asText());
+            assertEquals("P1", firstContent.path("practices").path(0).path("pSlots").path(0).asText());
+            assertEquals("length", second.path("choices").path(0).path("finish_reason").asText());
+            JsonNode secondContent = Json.MAPPER.readTree(contentOf(second.toString()));
+            assertEquals("EXAM", secondContent.path("practices").path(0).path("bankCategory").asText());
+            assertEquals(2, stub.calls(StubLlmServer.AgentKind.WRITER));
+        }
+    }
+
+    @Test
+    void contextErrorUsesProviderStyleFailure() throws Exception {
+        try (StubLlmServer stub = new StubLlmServer().mode(StubLlmServer.Mode.CONTEXT_ERROR)) {
+            HttpResponse<String> response = postRaw(stub, requestJson(WRITER_SYSTEM, "过长输入"));
+
+            assertEquals(400, response.statusCode());
+            JsonNode error = Json.MAPPER.readTree(response.body()).path("error");
+            assertEquals("context_length_exceeded", error.path("code").asText());
+            assertEquals(1, stub.calls());
         }
     }
 
@@ -127,15 +168,18 @@ class StubLlmServerConcurrencyTest {
     }
 
     private static String post(StubLlmServer stub, String body) throws Exception {
+        HttpResponse<String> response = postRaw(stub, body);
+        assertEquals(200, response.statusCode(), "桩应返回 200");
+        return response.body();
+    }
+
+    private static HttpResponse<String> postRaw(StubLlmServer stub, String body) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(stub.baseUrl() + "/chat/completions"))
                 .timeout(Duration.ofSeconds(20))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        HttpResponse<String> response = CLIENT.send(request,
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode(), "桩应返回 200");
-        return response.body();
+        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private static String contentOf(String responseBody) throws Exception {

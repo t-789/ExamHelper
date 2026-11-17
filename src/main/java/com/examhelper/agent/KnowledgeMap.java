@@ -33,10 +33,20 @@ public final class KnowledgeMap {
     }
 
     public static List<Chapter> build(List<DocumentRow> documents, List<ChunkRow> chunks) {
+        return build(documents, chunks, false);
+    }
+
+    /** 复习正文只取教学资料；索引知识地图仍保留试卷/练习，供考试蓝图使用。 */
+    public static List<Chapter> buildReview(List<DocumentRow> documents, List<ChunkRow> chunks) {
+        return build(documents, chunks, true);
+    }
+
+    private static List<Chapter> build(List<DocumentRow> documents, List<ChunkRow> chunks,
+                                       boolean lectureOnly) {
         Map<String, Integer> dirCounts = new LinkedHashMap<>();
         int validTotal = 0;
         for (DocumentRow doc : documents) {
-            if (!usable(doc)) {
+            if (!extractable(doc)) {
                 continue;
             }
             validTotal++;
@@ -49,7 +59,7 @@ public final class KnowledgeMap {
         Map<String, String> chapterOfDoc = new LinkedHashMap<>();
 
         for (DocumentRow doc : documents) {
-            if (!usable(doc)) {
+            if (!extractable(doc) || (lectureOnly && !usable(doc))) {
                 continue;
             }
             String name = normalizeChapterName(chapterName(doc.relPath(), dirCounts, validTotal));
@@ -86,9 +96,14 @@ public final class KnowledgeMap {
         return result;
     }
 
-    private static boolean usable(DocumentRow doc) {
+    private static boolean extractable(DocumentRow doc) {
         return !"SKIPPED".equals(doc.status()) && !"ERROR".equals(doc.status())
                 && !"LOW_TEXT".equals(doc.status());
+    }
+
+    private static boolean usable(DocumentRow doc) {
+        String role = doc.role();
+        return (role == null || role.isBlank() || "LECTURE".equals(role)) && extractable(doc);
     }
 
     private static String parentDir(String relPath) {

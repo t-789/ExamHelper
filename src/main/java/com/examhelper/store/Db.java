@@ -178,6 +178,23 @@ public class Db {
 
     public synchronized void deleteCourse(String id) {
         inTransaction(() -> {
+            update("DELETE FROM task_practice_citation WHERE practice_id IN "
+                    + "(SELECT practice_id FROM task_practice WHERE task_id IN "
+                    + "(SELECT id FROM task WHERE course_id=?))", id);
+            update("DELETE FROM task_question_usage WHERE task_id IN "
+                    + "(SELECT id FROM task WHERE course_id=?)", id);
+            update("DELETE FROM task_practice WHERE task_id IN (SELECT id FROM task WHERE course_id=?)", id);
+            update("DELETE FROM chapter_generation_state WHERE task_id IN "
+                    + "(SELECT id FROM task WHERE course_id=?)", id);
+            update("DELETE FROM chapter_practice_plan WHERE task_id IN "
+                    + "(SELECT id FROM task WHERE course_id=?)", id);
+            update("DELETE FROM question_unit_chunk WHERE unit_id IN "
+                    + "(SELECT unit_id FROM question_unit WHERE course_id=?)", id);
+            update("DELETE FROM question_unit WHERE course_id=?", id);
+            update("DELETE FROM question_family WHERE course_id=?", id);
+            update("DELETE FROM course_index_change WHERE course_id=?", id);
+            update("DELETE FROM course_index_state WHERE course_id=?", id);
+            update("DELETE FROM exam_blueprint_fragment WHERE course_id=?", id);
             update("DELETE FROM chunk_fts WHERE course_id=?", id);
             update("DELETE FROM chunk_index WHERE chunk_id IN (SELECT id FROM chunk WHERE course_id=?)", id);
             update("DELETE FROM chunk WHERE course_id=?", id);
@@ -432,6 +449,10 @@ public class Db {
                 t.id(), t.courseId(), t.request(), t.status(), t.error(), t.baselineTokens(),
                 t.outputPath(), t.createdAt(), t.finishedAt(), t.inviteCode(), t.depth(),
                 t.needPractice() ? 1 : 0, t.scopeJson(), t.tokensUsed(), getCourseOwner(t.courseId()));
+    }
+
+    public synchronized void setTaskErrorCode(String id, String errorCode) {
+        update("UPDATE task SET error_code=? WHERE id=?", errorCode, id);
     }
 
     public synchronized void setTaskStatus(String id, String status, String error) {
@@ -1506,12 +1527,23 @@ public class Db {
     /** 与 agent_trace 在同一事务内累加的真实/估算用量。 */
     public synchronized void addUsage(String userId, String date, int prompt, int cacheHit,
                                       int completion, boolean estimated) {
-        if (userId == null) {
-            return;
-        }
         long now = System.currentTimeMillis();
         int used = estimated ? 0 : prompt + completion;
         int est = estimated ? prompt + completion : 0;
+        update("""
+                INSERT INTO server_daily_usage(usage_date,prompt_tokens,cache_hit_tokens,
+                  completion_tokens,used_tokens,calls,updated_at)
+                VALUES(?,?,?,?,?,1,?)
+                ON CONFLICT(usage_date) DO UPDATE SET
+                  prompt_tokens=prompt_tokens+excluded.prompt_tokens,
+                  cache_hit_tokens=cache_hit_tokens+excluded.cache_hit_tokens,
+                  completion_tokens=completion_tokens+excluded.completion_tokens,
+                  used_tokens=used_tokens+excluded.used_tokens,
+                  calls=calls+1, updated_at=excluded.updated_at""",
+                date, prompt, cacheHit, completion, prompt + completion, now);
+        if (userId == null) {
+            return;
+        }
         update("""
                 INSERT INTO user_daily_usage(user_id,usage_date,prompt_tokens,cache_hit_tokens,
                   completion_tokens,used_tokens,estimated_tokens,calls,updated_at)
@@ -1524,6 +1556,11 @@ public class Db {
                   estimated_tokens=estimated_tokens+excluded.estimated_tokens,
                   calls=calls+1, updated_at=excluded.updated_at""",
                 userId, date, prompt, cacheHit, completion, used, est, now);
+    }
+
+    public synchronized long serverUsedTokensOn(String date) {
+        return query("SELECT COALESCE(used_tokens,0) FROM server_daily_usage WHERE usage_date=?",
+                rs -> rs.getLong(1), date).stream().findFirst().orElse(0L);
     }
 
     public synchronized long usedTokensOn(String userId, String date) {
@@ -1611,7 +1648,7 @@ public class Db {
                 rs.getString("output_path"), rs.getLong("created_at"), rs.getLong("finished_at"),
                 rs.getString("invite_code"), rs.getString("depth"),
                 rs.getInt("need_practice") != 0, rs.getString("scope_json"),
-                rs.getInt("tokens_used"), rs.getString("stop_reason"));
+                rs.getInt("tokens_used"), rs.getString("stop_reason"), rs.getString("error_code"));
     }
 
     private TraceRow mapTrace(ResultSet rs) throws SQLException {
@@ -1677,6 +1714,18 @@ public class Db {
                 rs.getString("stop_reason"), rs.getString("last_error"));
     }
 
+    public synchronized <T> List<T> querySql(String sql, SqlMapper<T> mapper, Object... args) {
+        return query(sql, mapper::map, args);
+    }
+
+    public synchronized int updateSql(String sql, Object... args) {
+        return updateCount(sql, args);
+    }
+
+    public synchronized long countSql(String sql, Object... args) {
+        return query(sql, rs -> rs.getLong(1), args).stream().findFirst().orElse(0L);
+    }
+
     private void update(String sql, Object... args) {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             bind(ps, args);
@@ -1714,6 +1763,11 @@ public class Db {
         for (int i = 0; i < args.length; i++) {
             ps.setObject(i + 1, args[i]);
         }
+    }
+
+    @FunctionalInterface
+    public interface SqlMapper<T> {
+        T map(ResultSet rs) throws SQLException;
     }
 
     @FunctionalInterface

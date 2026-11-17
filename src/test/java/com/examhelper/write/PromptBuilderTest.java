@@ -24,9 +24,9 @@ class PromptBuilderTest {
         Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
 
         PromptBuilder.Prompt first = builder.build(course, "整理提纲", "第一章", "standard",
-                true, false, List.of(c1), docs, CitationMap.of(List.of(c1)), "", false);
+                1, false, List.of(c1), docs, CitationMap.of(List.of(c1)), "", false);
         PromptBuilder.Prompt second = builder.build(course, "整理提纲", "第二章", "standard",
-                true, false, List.of(c2), docs, CitationMap.of(List.of(c2)), "", false);
+                1, false, List.of(c2), docs, CitationMap.of(List.of(c2)), "", false);
 
         assertEquals(first.system(), second.system());
         assertEquals(first.coursePrefix(), second.coursePrefix());
@@ -40,7 +40,7 @@ class PromptBuilderTest {
         ChunkRow c2 = chunk("k2", "第二章材料");
         Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
         PromptBuilder.Prompt prompt = builder.build(course, "整理第二章", "第二章", "standard",
-                false, false, List.of(c2), docs, CitationMap.of(List.of(c2)),
+                0, false, List.of(c2), docs, CitationMap.of(List.of(c2)),
                 "- 第一章：概念=条件概率；公式=P(A|B)=P(AB)/P(B)", false);
         assertTrue(prompt.variableSuffix().contains("第二章材料"));
         assertFalse(prompt.variableSuffix().contains("第一章材料"));
@@ -52,7 +52,7 @@ class PromptBuilderTest {
         ChunkRow c1 = chunk("k1", "材料");
         PromptBuilder.Prompt prompt = builder.build(
                 new Course("c2", "计组", "LOOKUP", 0), "查定义", "第一章", "standard",
-                false, false, List.of(c1), Map.of("d1", doc("d1")),
+                0, false, List.of(c1), Map.of("d1", doc("d1")),
                 CitationMap.of(List.of(c1)), "", true);
         assertTrue(prompt.user().contains("不要生成练习题"));
     }

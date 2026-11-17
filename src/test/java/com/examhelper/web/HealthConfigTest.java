@@ -1,6 +1,7 @@
 package com.examhelper.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -34,9 +35,11 @@ class HealthConfigTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         JsonNode node = Json.MAPPER.readTree(body);
 
-        assertEquals(120000, node.path("indexTaskTokenBudget").asInt());
+        assertFalse(node.has("indexTaskTokenBudget"), "单任务预算已移除");
         assertEquals(3, node.path("indexConcurrency").asInt());
         assertEquals(0, node.path("activeIndexCount").asInt());
         assertEquals(0, node.path("indexQueueCount").asInt(), "有界执行器不存在等待队列");
+        assertEquals(2_000_000, node.path("serverQuota").path("dailyLimit").asLong());
+        assertEquals(0, node.path("serverQuota").path("used").asLong());
     }
 }

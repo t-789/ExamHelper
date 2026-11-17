@@ -525,7 +525,7 @@ class IndexConcurrencyTest {
                 new ExamHelperProperties.Retrieve(8),
                 new ExamHelperProperties.Write(1024, 12000),
                 new ExamHelperProperties.Review(false, 0, 400, ""),
-                new ExamHelperProperties.Quota(quotaEnabled, 120000, dailyLimit, minRequired),
+                new ExamHelperProperties.Quota(quotaEnabled, 120000, dailyLimit, minRequired, 2000000),
                 new ExamHelperProperties.Baseline(0.7, 0.7),
                 new ExamHelperProperties.Auth(true, 168, 5, 15, "admin", "", 1000,
                         false, false),

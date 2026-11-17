@@ -44,6 +44,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
         "examhelper.data-dir=target/test-data/upload",
         "examhelper.import-roots=",
         "examhelper.llm.api-key=",
+        "examhelper.llm.mock=true",
         "examhelper.auth.enabled=true",
         "examhelper.auth.admin-username=admin",
         "examhelper.auth.admin-password=AdminPass123",

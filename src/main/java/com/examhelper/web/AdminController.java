@@ -2,6 +2,7 @@ package com.examhelper.web;
 
 import com.examhelper.auth.InviteService;
 import com.examhelper.auth.SessionService;
+import com.examhelper.billing.QuotaService;
 import com.examhelper.config.ExamHelperProperties;
 import com.examhelper.model.Models.AuditRow;
 import com.examhelper.model.Models.InviteRow;
@@ -37,13 +38,15 @@ public class AdminController {
     private final InviteService invites;
     private final CurrentUser currentUser;
     private final ExamHelperProperties props;
+    private final QuotaService quotaService;
 
     public AdminController(Db db, InviteService invites, CurrentUser currentUser,
-                           ExamHelperProperties props) {
+                           ExamHelperProperties props, QuotaService quotaService) {
         this.db = db;
         this.invites = invites;
         this.currentUser = currentUser;
         this.props = props;
+        this.quotaService = quotaService;
     }
 
     // ---------------- 用户 ----------------
@@ -125,6 +128,17 @@ public class AdminController {
         audit(request, "USER_STATUS_SET", "USER", id, Json.write(Map.of(
                 "before", user.status(), "after", status)));
         return userDto(db.getUserById(id));
+    }
+
+    @GetMapping("/server-quota")
+    public Map<String, Object> serverQuota() {
+        QuotaService.ServerSnapshot snapshot = quotaService.serverSnapshot();
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("dailyLimit", snapshot.dailyLimit());
+        resp.put("used", snapshot.used());
+        resp.put("remaining", snapshot.remaining());
+        resp.put("date", snapshot.usageDate());
+        return resp;
     }
 
     // ---------------- 邀请码 ----------------

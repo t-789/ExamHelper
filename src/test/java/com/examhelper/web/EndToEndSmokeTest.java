@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.examhelper.store.Db;
+import com.examhelper.support.StubLlmServer;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -14,12 +17,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -32,13 +38,33 @@ import org.springframework.test.web.servlet.MockMvc;
 @TestPropertySource(properties = {
         "examhelper.data-dir=target/test-data/e2e",
         "examhelper.import-roots=",
-        "examhelper.llm.api-key=",
+        "examhelper.llm.api-key=test-key",
+        "examhelper.llm.mock=false",
+        "examhelper.review.llm-enabled=false",
         "examhelper.auth.enabled=false"
 })
 class EndToEndSmokeTest {
 
+    private static StubLlmServer stub;
+
+    @DynamicPropertySource
+    static void llmProperties(DynamicPropertyRegistry registry) throws Exception {
+        stub = new StubLlmServer().requestAware();
+        registry.add("examhelper.llm.base-url", stub::baseUrl);
+    }
+
+    @AfterAll
+    static void closeStub() {
+        if (stub != null) {
+            stub.close();
+        }
+    }
+
     @Autowired
     MockMvc mvc;
+
+    @Autowired
+    Db db;
 
     @Test
     void uploadParseGenerateAndCite() throws Exception {
@@ -56,6 +82,11 @@ class EndToEndSmokeTest {
                 .andExpect(status().isOk());
 
         awaitStatus("/api/courses/" + courseId + "/import-status", "DONE", 30);
+        mvc.perform(post("/api/courses/{id}/tasks", courseId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"request\":\"整理必考点\"}"))
+                .andExpect(status().isBadRequest());
+        TestIndexFixture.markDone(db, courseId);
 
         String stats = mvc.perform(get("/api/courses/{id}/stats", courseId))
                 .andExpect(status().isOk())

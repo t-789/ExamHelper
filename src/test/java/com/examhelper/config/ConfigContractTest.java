@@ -1,6 +1,7 @@
 package com.examhelper.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -18,9 +19,11 @@ class ConfigContractTest {
     void defaultsComeFromApplicationYml() throws Exception {
         MockEnvironment env = yamlEnvironment();
 
-        assertEquals(120000, env.getProperty("examhelper.index.task-token-budget", Integer.class));
+        assertNull(env.getProperty("examhelper.index.task-token-budget", Integer.class));
         assertEquals(3, env.getProperty("examhelper.index.concurrency", Integer.class));
-        assertEquals(120000, env.getProperty("examhelper.quota.task-token-budget", Integer.class));
+        assertNull(env.getProperty("examhelper.quota.task-token-budget", Integer.class));
+        assertEquals(2000000,
+                env.getProperty("examhelper.quota.server-daily-token-limit", Long.class));
 
         assertEquals(DataSize.ofMegabytes(8),
                 env.getProperty("examhelper.upload.chunk-size", DataSize.class));
@@ -30,20 +33,13 @@ class ConfigContractTest {
     }
 
     @Test
-    void indexAndGenerationBudgetsAreIndependent() throws Exception {
+    void legacyTaskBudgetKeysAreAbsent() throws Exception {
         MockEnvironment env = yamlEnvironment();
         env.setProperty("EXAMHELPER_INDEX_TASK_TOKEN_BUDGET", "777");
-
-        assertEquals(777, env.getProperty("examhelper.index.task-token-budget", Integer.class),
-                "索引预算应读取自己的环境变量");
-        assertEquals(120000, env.getProperty("examhelper.quota.task-token-budget", Integer.class),
-                "修改索引预算不得影响生成预算");
-
         env.setProperty("EXAMHELPER_TASK_TOKEN_BUDGET", "555");
-        assertEquals(555, env.getProperty("examhelper.quota.task-token-budget", Integer.class),
-                "生成预算读取自己的环境变量");
-        assertEquals(777, env.getProperty("examhelper.index.task-token-budget", Integer.class),
-                "修改生成预算不得影响索引预算");
+
+        assertNull(env.getProperty("examhelper.index.task-token-budget", Integer.class));
+        assertNull(env.getProperty("examhelper.quota.task-token-budget", Integer.class));
     }
 
     @Test

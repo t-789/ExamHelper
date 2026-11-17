@@ -1,10 +1,12 @@
 package com.examhelper.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.examhelper.config.ExamHelperProperties;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -28,7 +30,7 @@ class SchemaMigrationTest {
             createV1(conn);
             SchemaMigrator.migrate(conn, dbFile);
 
-            assertEquals(5, userVersion(conn), "迁移后版本应为 5");
+            assertEquals(6, userVersion(conn), "迁移后版本应为 5");
             assertTrue(hasColumn(conn, "document", "header_footer_lines"));
             assertTrue(hasColumn(conn, "document", "duplicate_pages"));
             assertTrue(hasColumn(conn, "chunk", "loc_kind"));
@@ -57,9 +59,10 @@ class SchemaMigrationTest {
             assertTrue(tableExists(conn, "admin_audit"));
 
             assertV5Structure(conn);
+            assertV6Structure(conn);
 
             SchemaMigrator.migrate(conn, dbFile);
-            assertEquals(5, userVersion(conn), "重复迁移应幂等");
+            assertEquals(6, userVersion(conn), "重复迁移应幂等");
         }
         assertTrue(Files.exists(dir.resolve("examhelper.db.bak.0")), "迁移前应备份 v1 库");
     }
@@ -69,10 +72,21 @@ class SchemaMigrationTest {
         Path dbFile = dir.resolve("examhelper.db");
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
             createV4(conn);
+            exec(conn, "INSERT INTO section(id,task_id,idx,chapter,html,memory,input_tokens,output_tokens)"
+                    + " VALUES('s-legacy','t1',0,'第一章','<p>旧内容</p>','旧记忆',10,5)");
+            exec(conn, "INSERT INTO review_finding(id,task_id,chapter,rule,severity,slot,message,"
+                    + "resolved,created_at,source) VALUES('rf-legacy','t1','第一章','R1','FATAL',"
+                    + "'S1','旧质检',0,1000,'RULE')");
+            exec(conn, "INSERT INTO baseline(course_id,basis,tokens,coef,method,updated_at)"
+                    + " VALUES('c-legacy','CLEAN',1000,1.2,'OLD',1000)");
+            exec(conn, "INSERT INTO user_daily_usage(user_id,usage_date,prompt_tokens,"
+                    + "cache_hit_tokens,completion_tokens,used_tokens,estimated_tokens,calls,updated_at)"
+                    + " VALUES('u-legacy','2026-11-17',10,4,5,15,0,1,1000)");
             SchemaMigrator.migrate(conn, dbFile);
 
-            assertEquals(5, userVersion(conn));
+            assertEquals(6, userVersion(conn));
             assertV5Structure(conn);
+            assertV6Structure(conn);
 
             assertEquals(1, count(conn, "SELECT COUNT(*) FROM task"), "历史任务行数不变");
             assertEquals("PARTIAL", queryString(conn, "SELECT status FROM task WHERE id='t1'"));
@@ -83,6 +97,14 @@ class SchemaMigrationTest {
             assertEquals("ERROR", queryString(conn, "SELECT status FROM document WHERE id='d-err'"));
             assertEquals(1, count(conn, "SELECT COUNT(*) FROM agent_trace"), "历史 trace 行数不变");
             assertEquals(1, count(conn, "SELECT COUNT(*) FROM import_job"), "历史导入行数不变");
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM section"), "历史章节行数不变");
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM review_finding"), "历史质检行数不变");
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM baseline"), "历史基线行数不变");
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM user_daily_usage"), "历史日用量行数不变");
+            assertEquals(15, count(conn, "SELECT used_tokens FROM user_daily_usage "
+                    + "WHERE user_id='u-legacy' AND usage_date='2026-11-17'"));
+            assertNull(queryString(conn, "SELECT error_code FROM task WHERE id='t1'"),
+                    "历史任务没有结构化错误码");
 
             assertEquals(0, count(conn, "SELECT COUNT(*) FROM index_job"),
                     "不得为历史课程伪造 index_job");
@@ -102,7 +124,7 @@ class SchemaMigrationTest {
                     "历史文档重试次数默认 0");
 
             SchemaMigrator.migrate(conn, dbFile);
-            assertEquals(5, userVersion(conn), "重复迁移应幂等");
+            assertEquals(6, userVersion(conn), "重复迁移应幂等");
         }
         assertTrue(Files.exists(dir.resolve("examhelper.db.bak.4")),
                 "v4 库迁移前应备份为 examhelper.db.bak.4");
@@ -124,8 +146,11 @@ class SchemaMigrationTest {
                     "CHUNK_INDEX", 5, 6, null, 0), "processed_chunks 不得超过 total_chunks");
             assertThrows(SQLException.class, () -> insertJob(conn, "j5", "c3", 1, "PARTIAL",
                     "STOPPED", 5, 2, null, 0), "PARTIAL 必须有停止原因");
-            assertThrows(SQLException.class, () -> insertJob(conn, "j6", "c4", 1, "PARTIAL",
-                    "STOPPED", 5, 2, "UNKNOWN", 0), "PARTIAL 停止原因必须是三值之一");
+            insertJob(conn, "j6", "c4", 1, "PARTIAL",
+                    "STOPPED", 5, 2, "UNKNOWN", 0);
+            assertEquals("UNKNOWN", queryString(conn,
+                    "SELECT stop_reason FROM index_job WHERE job_id='j6'"),
+                    "数据库只保留历史原因的结构约束，新写值域由 Java 枚举限制");
             assertThrows(SQLException.class, () -> insertJob(conn, "j7", "c5", 1, "DONE",
                     "DONE", 5, 5, null, 0), "DONE 必须 map_complete=1");
 
@@ -202,6 +227,172 @@ class SchemaMigrationTest {
         }
     }
 
+    @Test
+    void enforcesV6RelationshipsAndCascades() throws Exception {
+        try (Connection conn = migratedDb("v6-relations.db")) {
+            insertV6Rows(conn);
+
+            assertThrows(SQLException.class, () -> exec(conn,
+                    "INSERT INTO question_family(family_id,course_id,exact_key,created_at)"
+                            + " VALUES('f-dup','c1','exact-1',1)"),
+                    "同一课程 exactKey 必须唯一");
+            assertThrows(SQLException.class, () -> exec(conn,
+                    "INSERT INTO question_unit(unit_id,family_id,course_id,document_id,source_role,"
+                            + "ordinal,stem,full_text,source_revision,status,created_at)"
+                            + " VALUES('u-blank','f1','c1','d1','EXAM',1,' ','x',1,'ACTIVE',1)"),
+                    "空白题干不得入库");
+
+            exec(conn, "INSERT INTO question_family(family_id,course_id,exact_key,created_at)"
+                    + " VALUES('f2','c1','exact-2',1)");
+            exec(conn, "INSERT INTO question_unit(unit_id,family_id,course_id,document_id,source_role,"
+                    + "ordinal,stem,full_text,source_revision,status,created_at)"
+                    + " VALUES('u2','f2','c1','d1','HOMEWORK',0,'第二题','第二题原文',1,'ACTIVE',1)");
+            exec(conn, "INSERT INTO question_unit_chunk(unit_id,part_ordinal,chunk_id,loc_kind,"
+                    + "loc_start,loc_end) VALUES('u2',0,'k1','PAGE',1,1)");
+            exec(conn, "INSERT INTO chunk(id,document_id,course_id,seq,loc_kind) "
+                    + "VALUES('k2','d1','c1',1,'PAGE')");
+            exec(conn, "INSERT INTO question_unit_chunk(unit_id,part_ordinal,chunk_id,loc_kind,"
+                    + "loc_start,loc_end) VALUES('u1',1,'k2','PAGE',2,2)");
+
+            assertEquals(2, count(conn, "SELECT COUNT(*) FROM question_unit_chunk WHERE chunk_id='k1'"),
+                    "同一片可以承载多个题目单元");
+            assertEquals(2, count(conn, "SELECT COUNT(*) FROM question_unit_chunk WHERE unit_id='u1'"),
+                    "同一题可以由多个连续片组成");
+
+            exec(conn, "DELETE FROM task WHERE id='t1'");
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM chapter_practice_plan"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM chapter_generation_state"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM task_practice_citation"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM task_practice"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM task_question_usage"));
+
+            exec(conn, "DELETE FROM question_family WHERE course_id='c1'");
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM question_unit"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM question_unit_chunk"));
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"));
+        }
+    }
+
+    @Test
+    void preservesIndexHistoryWhenRebuildingStopConstraints() throws Exception {
+        Path dbFile = dir.resolve("v5-history.db");
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
+            createV4(conn);
+            SchemaMigrator.migrate(conn, dbFile);
+            insertJob(conn, "j-legacy", "c-legacy", 1, "PARTIAL", "STOPPED", 5, 2,
+                    "BUDGET_EXHAUSTED", 0);
+            insertRun(conn, "r-legacy", "j-legacy", 1, "PARTIAL", "BUDGET_EXHAUSTED");
+            exec(conn, "PRAGMA user_version=5");
+
+            SchemaMigrator.migrate(conn, dbFile);
+
+            assertEquals(6, userVersion(conn));
+            assertEquals("BUDGET_EXHAUSTED", queryString(conn,
+                    "SELECT stop_reason FROM index_job WHERE job_id='j-legacy'"));
+            assertEquals("BUDGET_EXHAUSTED", queryString(conn,
+                    "SELECT stop_reason FROM index_run WHERE run_id='r-legacy'"));
+            insertJob(conn, "j-server", "c-server", 1, "PARTIAL", "STOPPED", 5, 2,
+                    "SERVER_QUOTA_EXHAUSTED", 0);
+            insertRun(conn, "r-server", "j-server", 1, "PARTIAL", "SERVER_QUOTA_EXHAUSTED");
+            assertEquals(2, count(conn, "SELECT COUNT(*) FROM index_job"));
+            assertEquals(2, count(conn, "SELECT COUNT(*) FROM index_run"));
+            assertFalse(tableExists(conn, "index_job_v6"));
+            assertFalse(tableExists(conn, "index_run_v6"));
+        }
+        assertTrue(Files.exists(dir.resolve("v5-history.db.bak.5")));
+    }
+
+    @Test
+    void rollsBackFailedV6Migration() throws Exception {
+        Path dbFile = dir.resolve("v6-rollback.db");
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
+            createV4(conn);
+            SchemaMigrator.migrate(conn, dbFile);
+            exec(conn, "PRAGMA user_version=5");
+            exec(conn, "DROP TABLE question_unit_chunk");
+            exec(conn, "DROP TABLE question_unit");
+            exec(conn, "CREATE TABLE question_unit(unit_id TEXT PRIMARY KEY)");
+            exec(conn, "DROP TABLE server_daily_usage");
+
+            assertThrows(SQLException.class, () -> SchemaMigrator.migrate(conn, dbFile));
+
+            assertEquals(5, userVersion(conn), "失败迁移不得推进版本");
+            assertFalse(tableExists(conn, "index_job_v6"));
+            assertFalse(tableExists(conn, "index_run_v6"));
+            assertFalse(tableExists(conn, "server_daily_usage"),
+                    "失败前不存在的新表不得因半迁移残留");
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM task"));
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM agent_trace"));
+        }
+    }
+
+    @Test
+    void deletesCourseWithV6RowsWithoutOrphans() throws Exception {
+        Path dbFile = dir.resolve("examhelper.db");
+        ExamHelperProperties props = new ExamHelperProperties(dir.toString(), "", null, null,
+                null, null, null, null, null, null, null, null);
+        Db db = new Db(props);
+        db.init();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
+            exec(conn, "PRAGMA foreign_keys=ON");
+            insertV6Rows(conn);
+        }
+
+        db.deleteCourse("c1");
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
+            for (String table : new String[]{"question_family", "question_unit", "question_unit_chunk",
+                    "exam_blueprint_fragment", "chapter_practice_plan", "chapter_generation_state",
+                    "task_practice", "task_practice_citation", "task_question_usage",
+                    "course_index_state", "course_index_change", "course", "document", "chunk", "task"}) {
+                assertEquals(0, count(conn, "SELECT COUNT(*) FROM " + table), table + " 不应有课程孤儿");
+            }
+            assertEquals(1, count(conn, "SELECT COUNT(*) FROM server_daily_usage"),
+                    "服务器全局用量不属于课程，删除课程不得清除");
+            assertEquals(0, count(conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"));
+        }
+    }
+
+    private static void insertV6Rows(Connection conn) throws Exception {
+        exec(conn, "INSERT OR IGNORE INTO course(id,name,type,created_at) VALUES('c1','课程','HARD',1)");
+        exec(conn, "INSERT OR IGNORE INTO document(id,course_id,rel_path,role,status) "
+                + "VALUES('d1','c1','exam.pdf','EXAM','OK')");
+        exec(conn, "INSERT OR IGNORE INTO chunk(id,document_id,course_id,seq,loc_kind,text) "
+                + "VALUES('k1','d1','c1',0,'PAGE','第一题 题干')");
+        exec(conn, "INSERT OR IGNORE INTO task(id,course_id,request,status,created_at) "
+                + "VALUES('t1','c1','整理并配题','RUNNING',1)");
+        exec(conn, "INSERT INTO question_family(family_id,course_id,exact_key,near_fingerprint,"
+                + "representative_unit_id,created_at) VALUES('f1','c1','exact-1','near-1','u1',1)");
+        exec(conn, "INSERT INTO question_unit(unit_id,family_id,course_id,document_id,source_role,"
+                + "ordinal,stem,full_text,chapter_numbers_json,source_revision,status,created_at)"
+                + " VALUES('u1','f1','c1','d1','EXAM',0,'第一题','第一题 题干','[1]',1,'ACTIVE',1)");
+        exec(conn, "INSERT INTO question_unit_chunk(unit_id,part_ordinal,chunk_id,char_start,char_end,"
+                + "loc_kind,loc_start,loc_end) VALUES('u1',0,'k1',0,4,'PAGE',1,1)");
+        exec(conn, "INSERT INTO exam_blueprint_fragment(course_id,document_id,revision,items_json,"
+                + "created_at) VALUES('c1','d1',1,'[]',1)");
+        exec(conn, "INSERT INTO chapter_practice_plan(task_id,chapter_key,chapter_index,mode,"
+                + "target_count,minimum_count,allows_bank_lookup,plan_json)"
+                + " VALUES('t1','ch1',0,'EXACT',1,1,1,'{}')");
+        exec(conn, "INSERT INTO chapter_generation_state(task_id,chapter_key,status,updated_at)"
+                + " VALUES('t1','ch1','RUNNING',1)");
+        exec(conn, "INSERT INTO task_practice(practice_id,task_id,chapter_key,chapter_index,"
+                + "practice_index,stem,answer,analysis,source_kind,bank_category,processing,"
+                + "answer_origin,family_id,created_at) VALUES('p1','t1','ch1',0,0,'第一题','答案',"
+                + "'解析','BANK','EXAM','ORIGINAL','SOURCE','f1',1)");
+        exec(conn, "INSERT INTO task_practice_citation(practice_id,slot_kind,slot,target_id)"
+                + " VALUES('p1','P','P1','u1')");
+        exec(conn, "INSERT INTO task_question_usage(task_id,family_id,first_chapter_key,"
+                + "first_chapter_index,first_practice_id,first_used_at,last_used_at)"
+                + " VALUES('t1','f1','ch1',0,'p1',1,1)");
+        exec(conn, "INSERT INTO course_index_state(course_id,current_revision,current_map_version,"
+                + "current_blueprint_revision,updated_at) VALUES('c1',1,1,1,1)");
+        exec(conn, "INSERT INTO course_index_change(change_id,course_id,document_id,from_role,to_role,"
+                + "revision,status,created_at) VALUES('change1','c1','d1','LECTURE','EXAM',1,"
+                + "'PENDING',1)");
+        exec(conn, "INSERT INTO server_daily_usage(usage_date,prompt_tokens,cache_hit_tokens,"
+                + "completion_tokens,used_tokens,calls,updated_at) VALUES('2026-11-17',10,4,5,15,1,1)");
+    }
+
     private static void assertV5Structure(Connection conn) throws Exception {
         assertTrue(tableExists(conn, "index_job"));
         assertTrue(tableExists(conn, "index_run"));
@@ -223,11 +414,31 @@ class SchemaMigrationTest {
         assertTrue(indexExists(conn, "ux_import_job_upload_session"));
     }
 
+    private static void assertV6Structure(Connection conn) throws Exception {
+        for (String table : new String[]{"question_family", "question_unit", "question_unit_chunk",
+                "exam_blueprint_fragment", "chapter_practice_plan", "chapter_generation_state",
+                "task_practice", "task_practice_citation", "task_question_usage",
+                "course_index_state", "course_index_change", "server_daily_usage"}) {
+            assertTrue(tableExists(conn, table), "缺少 v6 表: " + table);
+        }
+        assertTrue(hasColumn(conn, "task", "error_code"));
+        assertTrue(indexExists(conn, "idx_question_unit_course_revision"));
+        assertTrue(indexExists(conn, "idx_question_unit_family"));
+        assertTrue(indexExists(conn, "idx_question_unit_chunk_chunk"));
+        assertTrue(indexExists(conn, "idx_task_practice_task"));
+        assertTrue(indexExists(conn, "idx_task_practice_family"));
+        assertTrue(indexExists(conn, "idx_course_index_change_course"));
+        assertTrue(indexExists(conn, "idx_trace_created_user"));
+    }
+
     private Connection migratedDb(String name) throws Exception {
         Path dbFile = dir.resolve(name);
         Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
         createV1(conn);
         SchemaMigrator.migrate(conn, dbFile);
+        try (Statement st = conn.createStatement()) {
+            st.execute("PRAGMA foreign_keys=ON");
+        }
         return conn;
     }
 

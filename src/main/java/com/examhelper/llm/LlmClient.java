@@ -124,8 +124,14 @@ public class LlmClient {
                 if (resp.statusCode() >= 400) {
                     trace(userId, indexRunId, taskId, agent, model, chapter, 0, 0, 0, latency, false,
                             "HTTP_" + resp.statusCode(), requestId);
+                    String contextBody = resp.body() == null ? "" : resp.body();
+                    if (contextBody.contains("context_length_exceeded")
+                            || contextBody.contains("context length")) {
+                        throw new ModelLimitException("MODEL_CONTEXT_EXCEEDED",
+                                "模型上下文长度超限: " + abbreviate(contextBody));
+                    }
                     throw new IllegalArgumentException("LLM 请求失败 " + resp.statusCode() + ": "
-                            + abbreviate(resp.body()));
+                            + abbreviate(contextBody));
                 }
                 JsonNode root = Json.MAPPER.readTree(resp.body());
                 String content = root.path("choices").path(0).path("message").path("content").asText("");
@@ -139,9 +145,12 @@ public class LlmClient {
                 log.info("LLM {}#{} model={} chapter={} prompt={} cacheHit={} completion={} finish={} {}ms",
                         agent, callSeq.incrementAndGet(), model, chapter, prompt, cacheHit,
                         completion, finishReason.isEmpty() ? "unknown" : finishReason, latency);
+                if ("length".equals(finishReason)) {
+                    throw new ModelLimitException("MODEL_OUTPUT_LIMIT",
+                            "模型输出达到 max_tokens（finish_reason=length）");
+                }
                 if (content.isBlank()) {
-                    log.warn("LLM {} 返回空 content，finish_reason={}，completion={}（length 表示推理/输出 token 占满 max_tokens，可调大上限后重试）",
-                            agent, finishReason.isEmpty() ? "unknown" : finishReason, completion);
+                    throw new LlmUnavailableException("LLM 返回空 content");
                 }
                 return new LlmResult(content, model, prompt, cacheHit, completion);
             } catch (IllegalArgumentException e) {
@@ -157,7 +166,7 @@ public class LlmClient {
                 }
             }
         }
-        throw new IllegalStateException("LLM 调用失败: "
+        throw new LlmUnavailableException("LLM 调用失败: "
                 + (last == null ? "unknown" : last.getMessage()), last);
     }
 

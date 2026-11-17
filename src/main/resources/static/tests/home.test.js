@@ -17,6 +17,28 @@ export default {
       equal(summary.remaining, 150000);
       equal(summary.ratio, 0.25);
       equal(summary.date, '2026-11-12');
+      equal(summary.server.available, false);
+    }],
+    ['用户额度与服务器额度独立归一化', () => {
+      const summary = quotaSummary({
+        effectiveDailyLimit: 200000,
+        usedToday: 50000,
+        remaining: 150000,
+        date: '2026-11-12',
+        server: {
+          dailyLimit: 2000000,
+          used: 500000,
+          remaining: 1500000,
+          date: '2026-11-12'
+        }
+      });
+      equal(summary.limit, 200000);
+      equal(summary.used, 50000);
+      equal(summary.server.limit, 2000000);
+      equal(summary.server.used, 500000);
+      equal(summary.server.remaining, 1500000);
+      equal(summary.server.ratio, 0.25);
+      equal(summary.server.available, true);
     }],
     ['额度缺失或异常时安全归零', () => {
       equal(quotaSummary(null).limit, 0);

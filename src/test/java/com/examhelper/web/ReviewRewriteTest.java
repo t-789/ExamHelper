@@ -9,7 +9,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.examhelper.store.Db;
 import com.examhelper.support.StubLlmServer;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -75,6 +77,9 @@ class ReviewRewriteTest {
 
     @Autowired
     MockMvc mvc;
+
+    @Autowired
+    Db db;
 
     @Test
     void fatalCitationTriggersSingleRewriteAndTaskStaysDone() throws Exception {
@@ -148,6 +153,7 @@ class ReviewRewriteTest {
             String state = node.path("status").asText();
             if ("DONE".equals(state) || "FAILED".equals(state)) {
                 assertEquals("DONE", state, "导入失败: " + node);
+                TestIndexFixture.markDone(db, courseId);
                 return;
             }
             Thread.sleep(200);

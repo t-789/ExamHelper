@@ -17,7 +17,7 @@ function courseItem(item) {
       h('div', { className: 'name', text: course.name || '未命名课程' }),
       h('div', {
         className: 'meta',
-        text: `${formatNumber(item.documentCount)} 份资料 · ${formatNumber(item.chunkCount)} 个片段 · ${formatNumber(item.taskCount)} 个任务 · 全量基线 ${formatNumber(item.baselineTokens)} tokens`
+        text: `${formatNumber(item.documentCount)} 份资料 · ${formatNumber(item.chunkCount)} 个片段 · ${formatNumber(item.taskCount)} 个任务`
       })
     ]),
     h('span', { className: `badge ${String(course.type || '').toLowerCase()}`, text: typeLabel }),
@@ -38,6 +38,7 @@ function quotaCard(quota) {
       h('h2', { text: '今日额度' }),
       h('span', { className: 'muted small', text: summary.date || '' })
     ]),
+    h('h3', { text: '我的额度' }),
     h('div', { className: 'stats' }, [
       h('div', { className: 'stat' }, [
         h('div', { className: 'num', text: formatNumber(summary.limit) }),
@@ -52,11 +53,26 @@ function quotaCard(quota) {
         h('div', { className: 'label', text: '今日剩余' })
       ])
     ]),
+    summary.server.available ? h('h3', { text: '全服务器额度' }) : null,
+    summary.server.available ? h('div', { className: 'stats' }, [
+      h('div', { className: 'stat' }, [
+        h('div', { className: 'num', text: formatNumber(summary.server.limit) }),
+        h('div', { className: 'label', text: '服务器今日总额度' })
+      ]),
+      h('div', { className: 'stat' }, [
+        h('div', { className: 'num', text: formatNumber(summary.server.used) }),
+        h('div', { className: 'label', text: '服务器今日已用' })
+      ]),
+      h('div', { className: 'stat' }, [
+        h('div', { className: 'num', text: formatNumber(summary.server.remaining) }),
+        h('div', { className: 'label', text: '服务器今日剩余' })
+      ])
+    ]) : null,
     h('p', {
       className: 'muted small',
       text: '额度为系统统一初始日额度，邀请码仅用于注册，不增加额度。'
     })
-  ]);
+  ].filter(Boolean));
 }
 
 function createCourseCard(ctx, onCreated) {

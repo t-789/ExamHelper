@@ -38,16 +38,43 @@ function citationContent(payload) {
   ]);
 }
 
+export function questionUnitContent(unit) {
+  const source = unit || {};
+  return h('div', { className: 'citation-detail' }, [
+    h('dl', { className: 'citation-meta' }, [
+      h('dt', { text: '资料类别' }),
+      h('dd', { text: source.sourceRole === 'EXAM' ? '真题试卷' : '练习作业' }),
+      h('dt', { text: '位置数量' }),
+      h('dd', { text: String((source.locations || []).length) })
+    ]),
+    h('h3', { text: '完整题目原文' }),
+    h('pre', { className: 'citation-text', text: source.fullText || '该题目没有可展示的原文。' }),
+    source.answerText ? h('h3', { text: '原答案' }) : null,
+    source.answerText ? h('pre', { className: 'citation-text', text: source.answerText }) : null
+  ].filter(Boolean));
+}
+
+function sourceTarget(href) {
+  const value = String(href || '');
+  const p = /^#src-p-(.+)$/.exec(value);
+  if (p) return { kind: 'P', id: decodeURIComponent(p[1]) };
+  const s = /^#src-(.+)$/.exec(value);
+  if (s) return { kind: 'S', id: decodeURIComponent(s[1]) };
+  return null;
+}
+
 export async function openCitation(options = {}) {
-  const { api, chunkId } = options;
-  if (!chunkId) return null;
+  const { api, chunkId, unitId, sourceKind } = options;
+  if (!chunkId && !unitId) return null;
   const drawer = openDrawer({
-    title: '原文出处',
+    title: sourceKind === 'P' ? '题库原文出处' : '原文出处',
     content: h('p', { className: 'muted small', text: '正在加载原文…' })
   });
   try {
-    const payload = await api.get(`/api/chunks/${encodeURIComponent(chunkId)}`);
-    replaceChildren(drawer.body, citationContent(payload));
+    const payload = unitId
+      ? await api.get(`/api/question-units/${encodeURIComponent(unitId)}`)
+      : await api.get(`/api/chunks/${encodeURIComponent(chunkId)}`);
+    replaceChildren(drawer.body, unitId ? questionUnitContent(payload) : citationContent(payload));
   } catch (error) {
     replaceChildren(drawer.body, h('div', { className: 'notice notice-error', role: 'alert' }, [
       h('strong', { text: '原文加载失败' }),
@@ -68,9 +95,15 @@ export function bindCitationLinks(root, api) {
   root.querySelectorAll('a[href^="#src-"]').forEach(link => {
     link.addEventListener('click', event => {
       event.preventDefault();
-      const chunkId = extractSourceChunkId(link.getAttribute('href'));
-      if (!chunkId) return;
-      openCitation({ api, chunkId, trigger: link });
+      const target = sourceTarget(link.getAttribute('href'));
+      if (!target) return;
+      openCitation({
+        api,
+        chunkId: target.kind === 'S' ? target.id : undefined,
+        unitId: target.kind === 'P' ? target.id : undefined,
+        sourceKind: target.kind,
+        trigger: link
+      });
     });
   });
 }

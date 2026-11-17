@@ -1,5 +1,15 @@
 package com.examhelper.model;
 
+import com.examhelper.model.DomainEnums.AnswerOrigin;
+import com.examhelper.model.DomainEnums.BankCategory;
+import com.examhelper.model.DomainEnums.ConsistencyStatus;
+import com.examhelper.model.DomainEnums.PracticeMatchType;
+import com.examhelper.model.DomainEnums.PracticeMode;
+import com.examhelper.model.DomainEnums.PracticeProcessing;
+import com.examhelper.model.DomainEnums.PracticeSourceKind;
+import com.examhelper.model.DomainEnums.QuestionUnitStatus;
+import java.util.List;
+
 /** 领域对象（直接映射 SQLite 行，字段与前端 JSON 一致） */
 public final class Models {
 
@@ -58,8 +68,30 @@ public final class Models {
             boolean needPractice,
             String scopeJson,
             int tokensUsed,
-            String stopReason
+            String stopReason,
+            String errorCode
     ) {
+        public TaskRow(
+                String id,
+                String courseId,
+                String request,
+                String status,
+                String error,
+                long baselineTokens,
+                String outputPath,
+                long createdAt,
+                long finishedAt,
+                String inviteCode,
+                String depth,
+                boolean needPractice,
+                String scopeJson,
+                int tokensUsed,
+                String stopReason
+        ) {
+            this(id, courseId, request, status, error, baselineTokens, outputPath, createdAt,
+                    finishedAt, inviteCode, depth, needPractice, scopeJson, tokensUsed, stopReason,
+                    null);
+        }
     }
 
     public record TraceRow(
@@ -312,6 +344,178 @@ public final class Models {
             Long startedAt,
             Long finishedAt
     ) {
+    }
+
+    public record PracticeRequirement(
+            PracticeMode mode,
+            Long target,
+            long minimum,
+            Long userMaximum
+    ) {
+        public PracticeRequirement {
+            if (mode == null || minimum < 0 || (target != null && target < 0)
+                    || (userMaximum != null && userMaximum < 0)) {
+                throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+            }
+            switch (mode) {
+                case NONE -> {
+                    if (target != null || minimum != 0 || userMaximum != null) {
+                        throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+                    }
+                }
+                case EXACT -> {
+                    if (target == null || minimum != target || userMaximum != null) {
+                        throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+                    }
+                }
+                case AT_LEAST -> {
+                    if (target != null || userMaximum != null) {
+                        throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+                    }
+                }
+                case AT_MOST -> {
+                    if (target != null || minimum != 0 || userMaximum == null) {
+                        throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+                    }
+                }
+            }
+        }
+
+        public static PracticeRequirement none() {
+            return new PracticeRequirement(PracticeMode.NONE, null, 0, null);
+        }
+
+        public static PracticeRequirement exact(long count) {
+            return new PracticeRequirement(PracticeMode.EXACT, count, count, null);
+        }
+
+        public static PracticeRequirement atLeast(long count) {
+            return new PracticeRequirement(PracticeMode.AT_LEAST, null, count, null);
+        }
+
+        public static PracticeRequirement atMost(long count) {
+            return new PracticeRequirement(PracticeMode.AT_MOST, null, 0, count);
+        }
+    }
+
+    public record PracticeAllocation(Long total, Long perChapter, PracticeMode mode) {
+        public PracticeAllocation {
+            if (mode == null || (total != null && total < 0) || (perChapter != null && perChapter < 0)
+                    || (mode == PracticeMode.NONE && (total != null || perChapter != null))
+                    || (mode != PracticeMode.NONE && total == null && perChapter == null)) {
+                throw new IllegalArgumentException("INVALID_PRACTICE_COUNT");
+            }
+        }
+    }
+
+    public record ChapterPracticePlan(
+            String chapterKey,
+            String chapterName,
+            Integer chapterNumber,
+            PracticeRequirement requirement,
+            boolean allowsBankLookup
+    ) {
+        public ChapterPracticePlan {
+            if (chapterKey == null || chapterKey.isBlank() || chapterName == null
+                    || requirement == null) {
+                throw new IllegalArgumentException("INVALID_CHAPTER_PRACTICE_PLAN");
+            }
+        }
+    }
+
+    public record PracticeCitation(String slot, String questionUnitId, String familyId) {
+        public PracticeCitation {
+            if (slot == null || !slot.matches("P[1-9][0-9]*")
+                    || questionUnitId == null || questionUnitId.isBlank()
+                    || familyId == null || familyId.isBlank()) {
+                throw new IllegalArgumentException("INVALID_PRACTICE_CITATION");
+            }
+        }
+    }
+
+    public record CandidateEvidence(
+            String familyId,
+            PracticeMatchType matchType,
+            List<String> matchedTerms,
+            boolean usedInTask
+    ) {
+        public CandidateEvidence {
+            matchedTerms = matchedTerms == null ? List.of() : List.copyOf(matchedTerms);
+        }
+    }
+
+    public record WriterPractice(
+            String stem,
+            String answer,
+            String analysis,
+            PracticeSourceKind sourceKind,
+            BankCategory bankCategory,
+            PracticeProcessing processing,
+            AnswerOrigin answerOrigin,
+            List<String> pSlots,
+            List<String> sSlots,
+            String identityText
+    ) {
+        public WriterPractice {
+            if (stem == null || stem.isBlank() || answer == null || answer.isBlank()
+                    || analysis == null || analysis.isBlank() || sourceKind == null
+                    || answerOrigin == null) {
+                throw new IllegalArgumentException("INVALID_WRITER_PRACTICE");
+            }
+            pSlots = pSlots == null ? List.of() : List.copyOf(pSlots);
+            sSlots = sSlots == null ? List.of() : List.copyOf(sSlots);
+
+        }
+    }
+
+    public record QuestionLocation(
+            String chunkId,
+            int partOrdinal,
+            Integer charStart,
+            Integer charEnd,
+            String locKind,
+            int locStart,
+            int locEnd
+    ) {
+    }
+
+    public record QuestionUnit(
+            String unitId,
+            String familyId,
+            String courseId,
+            String documentId,
+            BankCategory sourceRole,
+            int ordinal,
+            String stem,
+            String fullText,
+            String answerText,
+            String analysisText,
+            List<Integer> declaredChapterNumbers,
+            long sourceRevision,
+            QuestionUnitStatus status,
+            List<QuestionLocation> locations
+    ) {
+        public QuestionUnit {
+            declaredChapterNumbers = declaredChapterNumbers == null ? List.of()
+                    : List.copyOf(declaredChapterNumbers);
+            locations = locations == null ? List.of() : List.copyOf(locations);
+        }
+    }
+
+    public record CourseIndexState(
+            String courseId,
+            long currentRevision,
+            ConsistencyStatus consistencyStatus,
+            long currentMapVersion,
+            long currentBlueprintRevision,
+            long updatedAt
+    ) {
+    }
+
+    public record UserDailyQuota(long effectiveLimit, long used, long remaining, String usageDate) {
+    }
+
+    public record ServerDailyQuota(long dailyLimit, long used, long remaining, String usageDate) {
     }
 
     /** 文档内部来源信息：retrySourceKey 等存储键不得进入 API DTO。 */

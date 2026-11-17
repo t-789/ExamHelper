@@ -72,7 +72,7 @@ export async function renderCourse(ctx) {
   };
 
   const statsLine = payload.stats
-    ? `${formatNumber(payload.stats.documents)} 份资料 · ${formatNumber(payload.stats.chunks)} 个片段 · 全量基线 ${formatNumber(payload.stats.baselineTokens)} tokens`
+    ? `${formatNumber(payload.stats.documents)} 份资料 · ${formatNumber(payload.stats.chunks)} 个片段`
     : `${formatNumber(entry.documentCount)} 份资料 · ${formatNumber(entry.chunkCount)} 个片段`;
 
   replaceChildren(host, [
@@ -133,7 +133,10 @@ export async function renderCourse(ctx) {
   }
 
   try {
-    renderGenerate(sections.generate, ctx, course, { stats: payload.stats || {} });
+    renderGenerate(sections.generate, ctx, course, {
+      stats: payload.stats || {},
+      indexState: projectIndexState(payload.indexState || {})
+    });
   } catch (error) {
     replaceChildren(sections.generate, h('div', { className: 'notice notice-error', text: friendlyError(error).message }));
   }

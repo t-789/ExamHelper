@@ -32,6 +32,11 @@ public final class Cleaner {
 
     public static Result clean(List<PageText> pages) {
         int rawChars = pages.stream().mapToInt(p -> p.text().length()).sum();
+        List<PageText> normalized = new ArrayList<>();
+        for (PageText page : pages) {
+            normalized.add(new PageText(page.no(), SymbolFontNormalizer.normalize(page.text())));
+        }
+        pages = normalized;
         int total = pages.size();
 
         // 1. 统计跨页高频短行，视为页眉页脚

@@ -2,8 +2,10 @@ package com.examhelper.plan;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.examhelper.model.DomainEnums.PracticeMode;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -37,9 +39,9 @@ class ScopeParserTest {
     @Test
     void parsesCompactChapterDigits() {
         assertEquals(Set.of(3, 4, 5, 6),
-                ScopeParser.parse("详细讲解3456四章（电磁学）", 16, "standard").chapterIndexes());
+                ScopeParser.parse("3456四章（电磁学）", 16, "standard").chapterIndexes());
         assertEquals(Set.of(3, 4, 5, 6),
-                ScopeParser.parse("详细讲三四五六章", 16, "standard").chapterIndexes());
+                ScopeParser.parse("三四五六章", 16, "standard").chapterIndexes());
         assertEquals(Set.of(1, 2),
                 ScopeParser.parse("1112章都看一下", 16, "standard").chapterIndexes());
     }
@@ -47,15 +49,47 @@ class ScopeParserTest {
     @Test
     void parsesSimpleRangeWithoutDiPrefix() {
         assertEquals(Set.of(3, 4, 5, 6),
-                ScopeParser.parse("3-6章重点讲", 16, "standard").chapterIndexes());
+                ScopeParser.parse("3-6章", 16, "standard").chapterIndexes());
         assertEquals(Set.of(3, 4, 5, 6),
                 ScopeParser.parse("第三章到第六章", 16, "standard").chapterIndexes());
+        assertEquals(Set.of(3, 4, 5, 6),
+                ScopeParser.parse("3-6章重点讲", 16, "standard").detailIndexes());
     }
 
     @Test
     void dateLikeTextDoesNotBecomeChapters() {
         assertTrue(ScopeParser.parse("2024-2025 第二学期 大学物理D 期末复习", 16, "standard")
                 .allChapters());
+    }
+
+    @Test
+    void detailScopeDoesNotFilterOtherChapters() {
+        PlanSpec spec = ScopeParser.parse("给我出一个详细的复习大纲，其中详细讲解3456四章（电磁学）", 16, "standard");
+        assertTrue(spec.allChapters());
+        assertEquals(Set.of(), spec.chapterIndexes());
+        assertEquals(Set.of(3, 4, 5, 6), spec.detailIndexes());
+        assertEquals("deep", spec.depth());
+    }
+
+    @Test
+    void onlyReviewKeepsChapterFilter() {
+        PlanSpec spec = ScopeParser.parse("只复习第三章", 16, "standard");
+        assertEquals(Set.of(3), spec.chapterIndexes());
+        assertEquals(Set.of(), spec.detailIndexes());
+    }
+
+    @Test
+    void detailSingleChapterKeepsAllChapters() {
+        PlanSpec spec = ScopeParser.parse("详细讲第三章", 16, "standard");
+        assertTrue(spec.allChapters());
+        assertEquals(Set.of(3), spec.detailIndexes());
+    }
+
+    @Test
+    void allChaptersWithDetailHintKeepsDetail() {
+        PlanSpec spec = ScopeParser.parse("复习全部章节，重点讲解第3章", 16, "standard");
+        assertTrue(spec.allChapters());
+        assertEquals(Set.of(3), spec.detailIndexes());
     }
 
     @Test
@@ -73,6 +107,50 @@ class ScopeParserTest {
 
         PlanSpec deep = ScopeParser.parse("详细讲第三章", 6, "standard");
         assertEquals("deep", deep.depth());
+    }
+
+    @Test
+    void parsesPracticeCountsAndDefaults() {
+        PlanSpec total = ScopeParser.parse("配 6 道题", 6, "standard");
+        assertEquals(6, total.practiceTotal());
+        assertEquals(0, total.practicePerChapter());
+
+        PlanSpec perChapter = ScopeParser.parse("每章 2 道题", 6, "standard");
+        assertEquals(2, perChapter.practicePerChapter());
+
+        PlanSpec vague = ScopeParser.parse("配几道练习题", 6, "standard");
+        assertEquals(1, vague.practicePerChapter());
+
+        PlanSpec none = ScopeParser.parse("给我一份复习大纲", 6, "standard");
+        assertFalse(none.needPractice());
+
+        PlanSpec uncapped = ScopeParser.parse("配 100 道题", 6, "standard");
+        assertEquals(100, uncapped.practiceTotal());
+        assertEquals(PracticeMode.EXACT, uncapped.practiceMode());
+        assertEquals(100L, uncapped.practiceTarget());
+        assertEquals(100L, uncapped.practiceMinimum());
+    }
+
+    @Test
+    void parsesAtLeastAndAtMostWithoutClamping() {
+        PlanSpec atLeast = ScopeParser.parse("至少 120 道题", 6, "standard");
+        assertEquals(PracticeMode.AT_LEAST, atLeast.practiceMode());
+        assertEquals(120L, atLeast.practiceMinimum());
+        assertNull(atLeast.practiceTarget());
+        assertNull(atLeast.practiceMaximum());
+
+        PlanSpec atMost = ScopeParser.parse("最多 12 道题", 6, "standard");
+        assertEquals(PracticeMode.AT_MOST, atMost.practiceMode());
+        assertEquals(12L, atMost.practiceMaximum());
+        assertEquals(0L, atMost.practiceMinimum());
+
+        PlanSpec perChapter = ScopeParser.parse("每章最多 3 道", 6, "standard");
+        assertEquals(PracticeMode.AT_MOST, perChapter.practiceMode());
+        assertTrue(perChapter.practicePerChapterScope());
+        assertEquals(3L, perChapter.practiceMaximum());
+
+        PlanSpec none = ScopeParser.parse("只看公式", 6, "standard");
+        assertEquals(PracticeMode.NONE, none.practiceMode());
     }
 
     @Test

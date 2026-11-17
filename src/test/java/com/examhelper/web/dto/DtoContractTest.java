@@ -2,15 +2,29 @@ package com.examhelper.web.dto;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.examhelper.model.DomainEnums.AnswerOrigin;
+import com.examhelper.model.DomainEnums.BankCategory;
 import com.examhelper.model.DomainEnums.ControlResult;
 import com.examhelper.model.DomainEnums.IndexPhase;
 import com.examhelper.model.DomainEnums.IndexStatus;
+import com.examhelper.model.DomainEnums.PracticeMatchType;
+import com.examhelper.model.DomainEnums.PracticeMode;
+import com.examhelper.model.DomainEnums.PracticeProcessing;
+import com.examhelper.model.DomainEnums.PracticeSourceKind;
 import com.examhelper.model.DomainEnums.SnapshotStatus;
+import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.model.DomainEnums.UploadSessionStatus;
 import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.DocumentStorageInfo;
+import com.examhelper.model.Models.PracticeRequirement;
+import com.examhelper.model.Models.ServerDailyQuota;
+import com.examhelper.model.Models.TaskRow;
+import com.examhelper.model.Models.UserDailyQuota;
+import com.examhelper.model.Models.WriterPractice;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
@@ -97,6 +111,71 @@ class DtoContractTest {
         JsonNode completeNode = Json.MAPPER.valueToTree(complete);
         assertHasAll(completeNode, List.of("uploadId", "status", "importJobId",
                 "archiveSha256", "duplicate"));
+    }
+
+    @Test
+    void practiceRequirementsPreserveLongAndNullableSemantics() {
+        PracticeRequirement exact = PracticeRequirement.exact(60);
+        PracticeRequirement atLeast = PracticeRequirement.atLeast(Long.MAX_VALUE);
+        PracticeRequirement atMost = PracticeRequirement.atMost(12);
+
+        assertEquals(PracticeMode.EXACT, exact.mode());
+        assertEquals(60, exact.target());
+        assertEquals(60, exact.minimum());
+        assertEquals(Long.MAX_VALUE, atLeast.minimum());
+        assertNull(atLeast.target());
+        assertEquals(12, atMost.userMaximum());
+        assertEquals(0, atMost.minimum());
+        assertThrows(IllegalArgumentException.class, () -> PracticeRequirement.exact(-1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new PracticeRequirement(PracticeMode.AT_MOST, null, 1, 4L));
+    }
+
+    @Test
+    void writerPracticeSeparatesBankSelfAndAnswerOrigin() {
+        WriterPractice bank = new WriterPractice("题干", "答案", "解析",
+                PracticeSourceKind.BANK, BankCategory.EXAM, PracticeProcessing.ORIGINAL,
+                AnswerOrigin.SOURCE, List.of("P1"), List.of(), "题干");
+        WriterPractice self = new WriterPractice("自编题", "答案", "解析",
+                PracticeSourceKind.SELF, null, null, AnswerOrigin.MODEL_DERIVED,
+                List.of(), List.of("S1"), "自编题");
+
+        assertEquals("P1", bank.pSlots().get(0));
+        assertEquals(BankCategory.EXAM, bank.bankCategory());
+        assertEquals(AnswerOrigin.MODEL_DERIVED, self.answerOrigin());
+        WriterPractice invalidBank = new WriterPractice("题", "答", "解",
+                PracticeSourceKind.BANK, BankCategory.EXAM, PracticeProcessing.ORIGINAL,
+                AnswerOrigin.SOURCE, List.of(), List.of(), "题");
+        WriterPractice invalidSelf = new WriterPractice("题", "答", "解",
+                PracticeSourceKind.SELF, BankCategory.EXAM, null, AnswerOrigin.MODEL_DERIVED,
+                List.of(), List.of(), "题");
+        assertTrue(invalidBank.pSlots().isEmpty());
+        assertEquals(BankCategory.EXAM, invalidSelf.bankCategory());
+    }
+
+    @Test
+    void taskAndQuotaDtosExposeTerminalFieldsAndLargeNumbers() {
+        TaskRow failed = new TaskRow("t1", "c1", "整理", "FAILED", "模型不可用", 0, null,
+                1, 2, null, "standard", true, null, 10, null, "LLM_UNAVAILABLE");
+        TaskRow legacy = new TaskRow("t2", "c1", "整理", "DONE", null, 0, null,
+                1, 2, null, "standard", false, null, 0, null);
+        QuotaView quota = new QuotaView(new UserDailyQuota(200000, 120, 199880, "2026-11-17"),
+                new ServerDailyQuota(Long.MAX_VALUE, 120, Long.MAX_VALUE - 120, "2026-11-17"));
+        ChapterPracticeView chapter = new ChapterPracticeView(PracticeMode.EXACT, 60L, 60, null,
+                List.of(new PracticeCandidateView("P1", "u1", "f1", PracticeMatchType.CHAPTER_NUMBER,
+                        List.of("3"), false)));
+
+        assertEquals("LLM_UNAVAILABLE", failed.errorCode());
+        assertNull(legacy.errorCode());
+        assertEquals(Long.MAX_VALUE, Json.MAPPER.valueToTree(quota).path("server")
+                .path("dailyLimit").asLong());
+        assertEquals(60, Json.MAPPER.valueToTree(chapter).path("target").asLong());
+        assertEquals("P1", Json.MAPPER.valueToTree(chapter).path("candidates").path(0)
+                .path("slot").asText());
+        assertTrue(StopReason.USER_STOPPED.allowedForNewWrite());
+        assertTrue(StopReason.QUOTA_EXHAUSTED.allowedForNewWrite());
+        assertTrue(StopReason.SERVER_QUOTA_EXHAUSTED.allowedForNewWrite());
+        assertFalse(StopReason.BUDGET_EXHAUSTED.allowedForNewWrite());
     }
 
     private static void assertHasAll(JsonNode node, List<String> fields) {

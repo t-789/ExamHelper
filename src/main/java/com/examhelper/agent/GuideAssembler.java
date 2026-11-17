@@ -7,7 +7,9 @@ import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
+import com.examhelper.practice.PracticeRepository;
 import com.examhelper.store.Db;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -30,6 +32,9 @@ public class GuideAssembler {
 
     private final Db db;
 
+    @Autowired(required = false)
+    private PracticeRepository practiceRepository;
+
     public GuideAssembler(Db db) {
         this.db = db;
     }
@@ -41,6 +46,9 @@ public class GuideAssembler {
             planByChapter.put(pc.chapter(), pc);
         }
         Map<String, ChunkRow> cited = new LinkedHashMap<>();
+        Map<String, com.examhelper.model.Models.QuestionUnit> citedUnits = new LinkedHashMap<>();
+        List<PracticeRepository.Delivered> allPractices = practiceRepository == null
+                ? List.of() : practiceRepository.listPractices(task.id());
         StringBuilder body = new StringBuilder();
         StringBuilder toc = new StringBuilder();
 
@@ -54,11 +62,14 @@ public class GuideAssembler {
                     .append(esc(section.chapter())).append("</a></li>");
             body.append("<section class=\"section\" id=\"sec-").append(index).append("\">");
             body.append(html);
+            List<PracticeRepository.Delivered> chapterPractices = allPractices.stream()
+                    .filter(item -> section.chapter().equals(item.chapterKey())).toList();
+            body.append(renderPractices(chapterPractices, citedUnits));
             body.append("</section>\n");
             index++;
         }
 
-        String sourceIndex = buildSourceIndex(cited, docs);
+        String sourceIndex = buildSourceIndex(cited, docs) + buildPracticeIndex(citedUnits);
         String materialNotes = buildMaterialNotes(docs);
         int fileCount = (int) docs.values().stream()
                 .filter(d -> "OK".equals(d.status())).count();
@@ -73,7 +84,39 @@ public class GuideAssembler {
                 .replace("{{BODY}}", body.toString())
                 .replace("{{SOURCES}}", sourceIndex)
                 .replace("{{MATERIAL_NOTES}}", materialNotes);
+        if (page.contains("\\(") || page.contains("\\[") || page.contains("$")) {
+            String mathJax = mathJaxSource();
+            if (!mathJax.isBlank()) {
+                page = page.replace("</body>", MATHJAX_CONFIG + "<script>"
+                        + mathJax.replace("</script>", "<\\/script>") + "</script></body>");
+            }
+        }
         return page;
+    }
+
+    private static final String MATHJAX_CONFIG = """
+            <script>window.MathJax={tex:{inlineMath:[['\\\\(','\\\\)'],['$','$']],displayMath:[['\\\\[','\\\\]'],['$$','$$']]},svg:{fontCache:'local'},options:{enableMenu:false},startup:{typeset:true}};</script>
+            """;
+
+    private static volatile String mathJaxSource;
+
+    private static String mathJaxSource() {
+        String cached = mathJaxSource;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (GuideAssembler.class) {
+            if (mathJaxSource == null) {
+                try (var in = GuideAssembler.class.getResourceAsStream(
+                        "/static/vendor/mathjax/tex-svg.js")) {
+                    mathJaxSource = in == null ? "" : new String(in.readAllBytes(),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    mathJaxSource = "";
+                }
+            }
+            return mathJaxSource;
+        }
     }
 
     /** 槽位由 CitationMap 显式解析，重排/丢块/重试都不会错位；未映射显示"来源缺失"。 */
@@ -123,6 +166,104 @@ public class GuideAssembler {
         }
         sb.append("</tbody></table>");
         return sb.toString();
+    }
+
+    private String renderPractices(List<PracticeRepository.Delivered> practices,
+                                   Map<String, com.examhelper.model.Models.QuestionUnit> citedUnits) {
+        if (practices == null || practices.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("<div class=\"practice-block\"><h3>练习题</h3>");
+        int index = 1;
+        for (PracticeRepository.Delivered item : practices) {
+            com.examhelper.model.Models.WriterPractice practice = item.practice();
+            String category = practice.sourceKind()
+                    == com.examhelper.model.DomainEnums.PracticeSourceKind.SELF ? "自编"
+                    : (practice.bankCategory() == com.examhelper.model.DomainEnums.BankCategory.EXAM
+                    ? "真题" : "练习");
+            String processing = practice.processing() == null ? ""
+                    : (practice.processing()
+                    == com.examhelper.model.DomainEnums.PracticeProcessing.ORIGINAL
+                    ? "·原题" : "·改编");
+            sb.append("<article class=\"practice\" id=\"practice-").append(esc(item.practiceId()))
+                    .append("\"><p class=\"practice-tag\">").append(category).append(processing);
+            if (practice.answerOrigin()
+                    == com.examhelper.model.DomainEnums.AnswerOrigin.MODEL_DERIVED) {
+                sb.append("·答案为模型推导");
+            }
+            if (item.reused()) {
+                sb.append("·跨章复用，首见「").append(esc(item.firstChapter())).append("」");
+            }
+            sb.append("</p><h4>").append(index++).append(". ").append(esc(practice.stem()))
+                    .append("</h4><p><strong>答案：</strong>").append(esc(practice.answer()))
+                    .append("</p><p><strong>解析：</strong>").append(esc(practice.analysis()))
+                    .append("</p><p class=\"practice-src\">");
+            boolean first = true;
+            for (String slot : practice.pSlots()) {
+                String unitId = practiceRepository.targetId(item.practiceId(), "P", slot);
+                com.examhelper.model.Models.QuestionUnit unit =
+                        unitId == null ? null : practiceRepository.getUnit(unitId);
+                if (unit == null) {
+                    sb.append("<span class=\"missing-src\">来源缺失</span> ");
+                    continue;
+                }
+                citedUnits.putIfAbsent(unit.unitId(), unit);
+                if (!first) {
+                    sb.append(" ");
+                }
+                first = false;
+                sb.append("<a class=\"src\" href=\"#src-p-").append(esc(unit.unitId())).append("\">")
+                        .append(esc(slot)).append(" 题库原文</a>");
+            }
+            for (String slot : practice.sSlots()) {
+                String chunkId = practiceRepository.targetId(item.practiceId(), "S", slot);
+                ChunkRow chunk = chunkId == null ? null : db.getChunk(chunkId);
+                if (chunk == null) {
+                    sb.append("<span class=\"missing-src\">来源缺失</span> ");
+                } else {
+                    if (!first) {
+                        sb.append(" ");
+                    }
+                    first = false;
+                    sb.append("<a class=\"src\" href=\"#src-").append(esc(chunk.id())).append("\">")
+                            .append(esc(slot)).append(" 教学原文</a>");
+                }
+            }
+            if (first) {
+                sb.append("<span class=\"missing-src\">来源缺失</span>");
+            }
+            sb.append("</p></article>");
+        }
+        return sb.append("</div>").toString();
+    }
+
+    private String buildPracticeIndex(
+            Map<String, com.examhelper.model.Models.QuestionUnit> units) {
+        if (units.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("<h3>题库资料出处</h3>")
+                .append("<table class=\"source-table\"><thead><tr><th>出处</th><th>位置</th>")
+                .append("<th>完整题目原文</th></tr></thead><tbody>");
+        for (com.examhelper.model.Models.QuestionUnit unit : units.values()) {
+            DocumentRow document = db.getDocument(unit.documentId());
+            sb.append("<tr id=\"src-p-").append(esc(unit.unitId())).append("\"><td>")
+                    .append(esc(document == null ? "未知文件" : document.relPath()))
+                    .append("</td><td>");
+            int count = 0;
+            for (com.examhelper.model.Models.QuestionLocation location : unit.locations()) {
+                if (count++ > 0) {
+                    sb.append("；");
+                }
+                sb.append(esc(location.locKind())).append(" ").append(location.locStart());
+                if (location.locStart() != location.locEnd()) {
+                    sb.append("-").append(location.locEnd());
+                }
+            }
+            sb.append("</td><td><pre>").append(esc(unit.fullText()))
+                    .append("</pre></td></tr>");
+        }
+        return sb.append("</tbody></table>").toString();
     }
 
     private String buildMaterialNotes(Map<String, DocumentRow> docs) {

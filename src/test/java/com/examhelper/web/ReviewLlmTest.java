@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.examhelper.model.Models.TaskEventRow;
 import com.examhelper.store.Db;
 import com.examhelper.support.StubLlmServer;
+import com.examhelper.support.TestIndexFixture;
 import com.examhelper.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -68,22 +69,16 @@ class ReviewLlmTest {
     Db db;
 
     @Test
-    void llmReviewFailureKeepsTaskDone() throws Exception {
-        stub.mode(StubLlmServer.Mode.SERVER_ERROR);
+    void llmReviewFailureFailsTaskWithoutOfflineFallback() throws Exception {
+        stub.mode(StubLlmServer.AgentKind.REVIEWER, StubLlmServer.Mode.SERVER_ERROR);
 
         String courseId = createCourse("复核失败课程");
         uploadAndWait(courseId);
         String taskId = createTask(courseId);
-        JsonNode task = awaitTask(taskId, "DONE", 60);
+        JsonNode task = awaitTask(taskId, "FAILED", 60);
 
-        assertEquals("DONE", task.path("task").path("status").asText(), "复核失败不得让任务失败");
-        JsonNode review = getJson("/api/tasks/" + taskId + "/review");
-        assertFalse(review.path("summary").path("llmReviewed").asBoolean(), "复核失败不算已复核");
-
-        List<TaskEventRow> events = db.listTaskEvents(taskId);
-        assertTrue(events.stream().anyMatch(e -> e.message() != null
-                        && e.message().startsWith("LLM_REVIEW_FAILED")),
-                "应写入 LLM_REVIEW_FAILED 事件，实际：" + events);
+        assertEquals("FAILED", task.path("task").path("status").asText());
+        assertEquals("LLM_UNAVAILABLE", task.path("task").path("errorCode").asText());
 
         boolean reviewerFailed = false;
         for (JsonNode trace : task.path("traces")) {
@@ -115,6 +110,7 @@ class ReviewLlmTest {
             String state = node.path("status").asText();
             if ("DONE".equals(state) || "FAILED".equals(state)) {
                 assertEquals("DONE", state, "导入失败: " + node);
+                TestIndexFixture.markDone(db, courseId);
                 return;
             }
             Thread.sleep(200);

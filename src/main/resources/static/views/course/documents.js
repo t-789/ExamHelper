@@ -2,6 +2,20 @@ import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { DOCUMENT_STATUS, formatNumber } from '../../model.js';
 
 const STATUS_ORDER = ['OK', 'LOW_TEXT', 'SKIPPED', 'ERROR', 'PROCESSING'];
+const ROLE_LABELS = {
+  LECTURE: '教学资料',
+  EXAM: '真题试卷',
+  HOMEWORK: '练习作业',
+  OTHER: '其他'
+};
+
+function roleBadge(role) {
+  const key = String(role || 'LECTURE').toUpperCase();
+  return h('span', {
+    className: `badge role-${key.toLowerCase()}`,
+    text: ROLE_LABELS[key] || ROLE_LABELS.LECTURE
+  });
+}
 
 function statusBadge(status) {
   const key = STATUS_ORDER.includes(status) ? status : 'SKIPPED';
@@ -69,6 +83,7 @@ export function documentRow(document, options = {}) {
       h('div', { className: 'path', text: document.relPath || '未知文件' }),
       h('div', { className: 'muted small', text: meta })
     ]),
+    roleBadge(document.role),
     statusBadge(document.status)
   ];
   if (document.status === 'LOW_TEXT') {

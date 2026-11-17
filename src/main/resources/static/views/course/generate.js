@@ -1,7 +1,7 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { friendlyError } from '../../components/errors.js';
-import { formatNumber, normalizeGenerateRequest } from '../../model.js';
+import { indexGateMessage, normalizeGenerateRequest } from '../../model.js';
 
 export function renderGenerate(container, ctx, course, options = {}) {
   const { api, store, navigate } = ctx;
@@ -19,6 +19,16 @@ export function renderGenerate(container, ctx, course, options = {}) {
   textarea.addEventListener('input', () => store.setDraft(draftKey, textarea.value));
 
   async function submit() {
+    const indexState = options.indexState;
+    if (indexState && indexState.status !== 'DONE') {
+      await confirmAction({
+        title: '请先完成索引',
+        message: indexGateMessage(indexState),
+        confirmLabel: '知道了',
+        cancelLabel: '返回'
+      });
+      return;
+    }
     const raw = textarea.value;
     if (!normalizeGenerateRequest(raw).length) return;
     if (!raw.trim()) {
@@ -58,16 +68,15 @@ export function renderGenerate(container, ctx, course, options = {}) {
 
   button.addEventListener('click', submit);
 
-  const stats = options.stats || {};
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '复习要求' }),
-      h('span', { className: 'muted small', text: stats.baselineTokens ? `全量基线 ${formatNumber(stats.baselineTokens)} tokens` : '' })
+      h('h2', { text: '复习要求' })
     ]),
     h('div', { className: 'field' }, [
       h('label', { className: 'small muted', for: `generate-request-${courseId}`, text: '用自然语言描述你希望生成的复习资料' }),
       textarea,
-      h('p', { className: 'muted small', text: '系统按章节循环生成，每章完成后压缩为跨章摘要，原文不会整份带入下一章。' })
+      h('p', { className: 'muted small', text: '系统按章节循环生成，每章完成后压缩为跨章摘要，原文不会整份带入下一章。' }),
+      h('p', { className: 'muted small', text: '试卷与练习只用于题库和考试蓝图，不直接生成复习章节；只说大纲不会配题，写明题目数量才会配题。' })
     ]),
     button,
     errorHost

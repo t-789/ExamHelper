@@ -25,16 +25,14 @@ examhelper:
     model-flash: ${EXAMHELPER_MODEL_FLASH:deepseek-flash}
     model-pro: ${EXAMHELPER_MODEL_PRO:deepseek-v4-pro}
     timeout-seconds: ${EXAMHELPER_LLM_TIMEOUT:180}
-    # 未配置 API Key 时自动使用离线抽取式生成，保证演示链路可跑
-    mock: ${EXAMHELPER_LLM_MOCK:auto}
+    # 仅测试可显式设为 true；生产缺 Key 时入口返回 503
+    mock: ${EXAMHELPER_LLM_MOCK:false}
     max-retries: ${EXAMHELPER_LLM_MAX_RETRIES:3}
   index:
     batch-size: ${EXAMHELPER_INDEX_BATCH:20}
     # 全进程最大并行索引执行体数；同一课程仍只算一个执行体
     concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
-    # 索引逻辑任务预算，按 job 跨 run 累计；0 表示关闭，与生成侧预算完全独立
-    task-token-budget: ${EXAMHELPER_INDEX_TASK_TOKEN_BUDGET:120000}
-    # auto：有 Key 时调用 flash，无 Key 时规则摘要
+    # auto：有 Key 时调用 flash；生产无 Key 时拒绝索引
     llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
     # 推理 token 也计入 max_tokens，过小会导致 content 为空
     max-output-tokens: ${EXAMHELPER_INDEX_MAX_OUTPUT:6144}
@@ -61,8 +59,8 @@ examhelper:
     llm-severe-rules: "${EXAMHELPER_REVIEW_SEVERE_RULES:}"
   quota:
     enabled: ${EXAMHELPER_QUOTA_ENABLED:true}
-    task-token-budget: ${EXAMHELPER_TASK_TOKEN_BUDGET:120000}
     daily-token-limit: ${EXAMHELPER_DAILY_TOKEN_LIMIT:200000}
+    server-daily-token-limit: ${EXAMHELPER_SERVER_DAILY_TOKEN_LIMIT:2000000}
     min-required-tokens: ${EXAMHELPER_QUOTA_MIN_REQUIRED:200}
   baseline:
     # 字符 → token 的估算系数；完成真实调用后由 CALIBRATED 记录覆盖

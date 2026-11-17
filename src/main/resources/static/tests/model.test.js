@@ -3,6 +3,7 @@ import {
   computeTokenTotals,
   formatNumber,
   indexActionErrorText,
+  indexGateMessage,
   indexInterruptedText,
   indexLoadErrorText,
   indexPartialText,
@@ -26,6 +27,13 @@ import {
 export default {
   name: 'model',
   tests: [
+    ['索引未完成时门禁文案按状态区分', () => {
+      equal(indexGateMessage({ status: 'DONE' }), '');
+      assert(indexGateMessage({ status: 'IDLE' }).includes('尚未建立索引'));
+      assert(indexGateMessage({ status: 'RUNNING' }).includes('正在处理'));
+      assert(indexGateMessage({ status: 'PARTIAL' }).includes('未完整'));
+      assert(indexGateMessage({ status: 'FAILED' }).includes('失败'));
+    }],
     ['非法数字归零且不产生 NaN/Infinity', () => {
       equal(toFiniteNonNegative(NaN), 0);
       equal(toFiniteNonNegative(Infinity), 0);

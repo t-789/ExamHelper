@@ -103,6 +103,7 @@ public class IndexService {
     private final Db db;
     private final QuotaService quotaService;
     private final IndexBudgetProperties indexBudget;
+    private final ExamHelperProperties props;
     private final StopReasonArbiter arbiter;
     private final IndexExecutionRegistry registry;
     private final IndexSnapshotStore snapshots;
@@ -111,6 +112,15 @@ public class IndexService {
     private final int concurrency;
     private final Semaphore capacity;
     private final Map<String, RunContext> contexts = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    private com.examhelper.practice.QuestionIndexService questionIndexService;
+
+    @Autowired(required = false)
+    private CourseIndexConsistencyService consistencyService;
+
+    @Autowired(required = false)
+    private com.examhelper.llm.LlmClient llmClient;
 
     @Autowired
     public IndexService(ChunkIndexer indexer, KnowledgeMapBuilder mapBuilder,
@@ -129,6 +139,7 @@ public class IndexService {
         this.db = db;
         this.quotaService = quotaService;
         this.indexBudget = indexBudget;
+        this.props = props;
         this.arbiter = arbiter;
         this.registry = registry;
         this.snapshots = snapshots;
@@ -185,6 +196,7 @@ public class IndexService {
         if (registry.isRunning(courseId)) {
             throw running();
         }
+
         IndexJobRow current = db.currentIndexJob(courseId);
         if (current != null && "RUNNING".equals(current.status())) {
             throw running();
@@ -195,11 +207,20 @@ public class IndexService {
             throw new ApiException(409, "INDEX_STOPPING", "索引正在停止过程中");
         }
         assertContentStable(courseId);
-        requireResumeBudget(courseId);
+        if (llmClient != null && !llmClient.available()
+                && (props.llm() == null || !"true".equalsIgnoreCase(props.llm().mock()))) {
+            throw new ApiException(503, "LLM_UNAVAILABLE", "模型服务不可用");
+        }
+
         CapacityLease lease = acquireCapacity(courseId);
         boolean handedOff = false;
         try {
             quotaService.requireMin(ownerId);
+            if (consistencyService != null
+                    && consistencyService.status(courseId)
+                    == com.examhelper.model.DomainEnums.ConsistencyStatus.REBUILD_REQUIRED) {
+                consistencyService.beginRebuild(courseId);
+            }
             IndexAdmission admission = db.inTransaction(() -> openIndex(courseId, ownerId));
             boolean sameJob = current != null && current.jobId().equals(admission.jobId());
             RunContext ctx = new RunContext(courseId, admission.jobId(), admission.runId(),
@@ -318,7 +339,7 @@ public class IndexService {
         int totalFiles = db.countIndexTotalFiles(courseId);
         int processedFiles = db.countIndexProcessedFiles(courseId);
         long now = System.currentTimeMillis();
-        int budget = indexBudget.taskTokenBudget();
+        int budget = 0;
         String mode = indexer.mode();
         if (job == null) {
             String jobId = Json.id();
@@ -362,6 +383,16 @@ public class IndexService {
                     listener(ctx, ownerId));
             ctx.mode = result.mode();
             reconcile(ctx);
+            if (questionIndexService != null) {
+                try {
+                    questionIndexService.indexCourse(ctx.courseId);
+                } catch (RuntimeException e) {
+                    log.error("index question units failed course={} jobId={} runId={} reason={}",
+                            ctx.courseId, ctx.jobId, ctx.runId, e.toString());
+                    fail(ctx, "QUESTION_INDEX_FAILED");
+                    return;
+                }
+            }
             if (ctx.degraded) {
                 fail(ctx, SNAPSHOT_ERROR);
                 return;
@@ -546,31 +577,15 @@ public class IndexService {
         try {
             quotaService.requireMin(ownerId);
         } catch (ApiException e) {
-            ControlResult result = arbiter.requestIndexStop(ctx.runId, StopReason.QUOTA_EXHAUSTED);
+            StopReason quotaReason = "SERVER_QUOTA_EXCEEDED".equals(e.code())
+                    ? StopReason.SERVER_QUOTA_EXHAUSTED : StopReason.QUOTA_EXHAUSTED;
+            ControlResult result = arbiter.requestIndexStop(ctx.runId, quotaReason);
             log.info("index stop candidate course={} jobId={} runId={} reason={} accepted={}",
-                    ctx.courseId, ctx.jobId, ctx.runId, StopReason.QUOTA_EXHAUSTED,
-                    result == ControlResult.ACCEPTED ? 1 : 0);
-            return false;
-        }
-        if (budgetExhausted(ctx)) {
-            ControlResult result = arbiter.requestIndexStop(ctx.runId,
-                    StopReason.BUDGET_EXHAUSTED);
-            log.info("index stop candidate course={} jobId={} runId={} reason={} accepted={}",
-                    ctx.courseId, ctx.jobId, ctx.runId, StopReason.BUDGET_EXHAUSTED,
+                    ctx.courseId, ctx.jobId, ctx.runId, quotaReason,
                     result == ControlResult.ACCEPTED ? 1 : 0);
             return false;
         }
         return true;
-    }
-
-    private boolean budgetExhausted(RunContext ctx) {
-        IndexJobRow job = db.getIndexJob(ctx.jobId);
-        if (job == null || job.tokenBudget() <= 0) {
-            return false;
-        }
-        db.reconcileIndexJobTokensUsed(ctx.jobId);
-        IndexJobRow latest = db.getIndexJob(ctx.jobId);
-        return latest != null && latest.tokensUsed() >= latest.tokenBudget();
     }
 
     private void reconcile(RunContext ctx) {
@@ -624,6 +639,9 @@ public class IndexService {
                     ctx.failed, ctx.promptTokens, ctx.completionTokens, ctx.mapVersion,
                     effectiveMapComplete, now());
             if (won) {
+                if (status == IndexStatus.DONE && consistencyService != null) {
+                    consistencyService.markCurrent(ctx.courseId, ctx.mapVersion);
+                }
                 log.info("index terminal course={} jobId={} runId={} status={} phase={} "
                                 + "stopReason={} lastError={} processed={}/{} runProcessed={} "
                                 + "mapVersion={} mapComplete={}",

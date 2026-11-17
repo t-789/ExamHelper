@@ -74,7 +74,7 @@ class IndexQuotaBudgetTest {
     }
 
     @Test
-    void budgetThresholdAfterBatchStopsWithoutQuotaOrFallback() throws Exception {
+    void legacyBudgetThresholdDoesNotStopIndex() throws Exception {
         try (StubLlmServer stub = new StubLlmServer()) {
             stub.requestAware().usage(100, 0, 50);
             ExamHelperProperties props = properties(stub.baseUrl(), 1, false, false,
@@ -88,22 +88,21 @@ class IndexQuotaBudgetTest {
                 service.start("c-budget");
                 IndexJobRow job = awaitTerminal(db, "c-budget");
 
-                assertEquals("PARTIAL", job.status());
-                assertEquals("BUDGET_EXHAUSTED", job.stopReason(), "预算候选必须唯一");
-                assertEquals(2, job.processedChunks(), "跨阈值批次保留，后续批次不再调用");
-                assertEquals(300, job.tokensUsed(), "跨 run 累计用量不得清零");
-                assertEquals(200, job.tokenBudget(), "token_budget 记录准入阈值快照");
-                assertEquals(2, stub.calls());
-                assertEquals(2, db.listTraces("course:c-budget").size());
-                assertEquals(2, db.indexedChunkIds("c-budget").size());
+                assertEquals("DONE", job.status(), "旧预算阈值不再阻止索引完成");
+                assertNull(job.stopReason());
+                assertEquals(3, job.processedChunks());
+                assertEquals(450, job.tokensUsed());
+                assertEquals(0, job.tokenBudget(), "新任务不再记录单任务预算");
+                assertEquals(3, stub.calls());
+                assertEquals(3, db.listTraces("course:c-budget").size());
+                assertEquals(3, db.indexedChunkIds("c-budget").size());
 
                 IndexRunRow run = db.getIndexRun(job.currentRunId());
-                assertEquals("BUDGET_EXHAUSTED", run.stopReason());
+                assertNull(run.stopReason());
                 assertFalse(run.stopRequested());
-                assertEquals(0, run.failedBatches(), "预算停止不得记为 LLM 异常回退");
+                assertEquals(0, run.failedBatches());
                 assertNull(job.lastError());
-                assertTrue(db.indexJobTraceTokens(job.jobId()) >= 300,
-                        "预算判断基于 job 关联 trace 的真实累计");
+                assertTrue(db.indexJobTraceTokens(job.jobId()) >= 450);
             } finally {
                 executor.shutdownNow();
             }
@@ -247,7 +246,7 @@ class IndexQuotaBudgetTest {
                 new ExamHelperProperties.Write(1024, 12000),
                 new ExamHelperProperties.Review(false, 0, 400, ""),
                 new ExamHelperProperties.Quota(quotaEnabled, generationBudget, dailyLimit,
-                        minRequired),
+                        minRequired, 2000000),
                 new ExamHelperProperties.Baseline(0.7, 0.7),
                 new ExamHelperProperties.Auth(authEnabled, 168, 5, 15, "admin", "", 1000,
                         false, false),

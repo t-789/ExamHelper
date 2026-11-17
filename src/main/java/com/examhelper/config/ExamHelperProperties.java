@@ -45,7 +45,8 @@ public record ExamHelperProperties(
     }
 
     public record Quota(boolean enabled, int taskTokenBudget, int dailyTokenLimit,
-                        int minRequiredTokens) {
+                        int minRequiredTokens, long serverDailyTokenLimit) {
+
     }
 
     public record Baseline(double cleanCoef, double rawCoef) {

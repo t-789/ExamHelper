@@ -35,7 +35,7 @@ class GuideCitationTest {
                 "<p>知识点甲 [S1]</p><p>知识点乙 [S2]</p>", "{}", 0, 0));
         // 计划中的 chunkIds 故意反序，citations 才是权威映射
         List<GenerateService.PlanChapter> plan = List.of(new GenerateService.PlanChapter(
-                "第一章", List.of("k2", "k1"), 20, Map.of("S1", "k1", "S2", "k2")));
+                "第一章", List.of("k2", "k1"), 20, Map.of("S1", "k1", "S2", "k2"), "standard", 0));
 
         GuideAssembler assembler = new GuideAssembler(db);
         String html = assembler.assemble(new Course("c1", "概率论", "HARD", 0),
@@ -60,7 +60,7 @@ class GuideCitationTest {
         List<SectionRow> sections = List.of(new SectionRow("s1", "t1", 0, "第一章",
                 "<p>引用错误 [S9]</p>", "{}", 0, 0));
         List<GenerateService.PlanChapter> plan = List.of(new GenerateService.PlanChapter(
-                "第一章", List.of("k1"), 10, Map.of("S1", "k1")));
+                "第一章", List.of("k1"), 10, Map.of("S1", "k1"), "standard", 0));
 
         String html = new GuideAssembler(db).assemble(new Course("c1", "概率论", "HARD", 0),
                 new TaskRow("t1", "c1", "整理", "DONE", null, 0, null, 0, 0,
@@ -78,7 +78,7 @@ class GuideCitationTest {
                 new ExamHelperProperties.Retrieve(8),
                 new ExamHelperProperties.Write(3000, 12000),
                 new ExamHelperProperties.Review(false, 1, 400, ""),
-                new ExamHelperProperties.Quota(false, 200000, 1000000, 200),
+                new ExamHelperProperties.Quota(false, 200000, 1000000, 200, 2000000),
                 new ExamHelperProperties.Baseline(0.7, 0.7),
                 new ExamHelperProperties.Auth(false, 168, 5, 15, "admin", "", 120000, false, true),
                 new ExamHelperProperties.Invite(8, 50000L, 50, false));

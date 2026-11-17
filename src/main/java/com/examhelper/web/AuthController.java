@@ -98,6 +98,13 @@ public class AuthController {
         resp.put("estimatedTokens", snapshot.estimatedTokens());
         resp.put("remaining", snapshot.remaining());
         resp.put("totalUsed", db.totalTokensByUser(user.id()));
+        com.examhelper.billing.QuotaService.ServerSnapshot server = quotaService.serverSnapshot();
+        java.util.Map<String, Object> serverMap = new LinkedHashMap<>();
+        serverMap.put("dailyLimit", server.dailyLimit());
+        serverMap.put("used", server.used());
+        serverMap.put("remaining", server.remaining());
+        serverMap.put("date", server.usageDate());
+        resp.put("server", serverMap);
         resp.put("resetAt", null);
         return resp;
     }

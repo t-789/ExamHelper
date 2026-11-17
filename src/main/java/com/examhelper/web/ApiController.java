@@ -6,8 +6,9 @@ import com.examhelper.billing.TokenMeter;
 import com.examhelper.model.DomainEnums.ControlResult;
 import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.config.ExamHelperProperties;
-import com.examhelper.config.IndexBudgetProperties;
+
 import com.examhelper.index.ExamBlueprintBuilder;
+import com.examhelper.index.DocumentRoleService;
 import com.examhelper.index.IndexService;
 import com.examhelper.index.KnowledgeMapBuilder;
 import com.examhelper.ingest.CourseContentGuard;
@@ -66,35 +67,42 @@ public class ApiController {
     private final GenerateService generate;
     private final LlmClient llm;
     private final ExamHelperProperties props;
-    private final IndexBudgetProperties indexBudget;
+
     private final IndexService indexService;
     private final KnowledgeMapBuilder mapBuilder;
     private final ExamBlueprintBuilder blueprintBuilder;
     private final TokenMeter tokenMeter;
     private final CurrentUser currentUser;
     private final com.examhelper.billing.StopReasonArbiter stopArbiter;
+    private final com.examhelper.billing.QuotaService quotaService;
     private final CourseContentGuard contentGuard;
     private final UploadStorage uploadStorage;
     private final DocumentRetryService documentRetry;
     private final ImportSourceStorage sourceStorage;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DocumentRoleService documentRoleService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.examhelper.practice.PracticeRepository practiceRepository;
+
     public ApiController(Db db, IngestService ingest, GenerateService generate,
                          LlmClient llm, ExamHelperProperties props,
-                         IndexBudgetProperties indexBudget,
                          IndexService indexService, KnowledgeMapBuilder mapBuilder,
                          ExamBlueprintBuilder blueprintBuilder, TokenMeter tokenMeter,
                          CurrentUser currentUser,
                          com.examhelper.billing.StopReasonArbiter stopArbiter,
                          CourseContentGuard contentGuard, UploadStorage uploadStorage,
-                         DocumentRetryService documentRetry, ImportSourceStorage sourceStorage) {
+                         DocumentRetryService documentRetry, ImportSourceStorage sourceStorage,
+                         com.examhelper.billing.QuotaService quotaService) {
         this.tokenMeter = tokenMeter;
         this.db = db;
         this.ingest = ingest;
         this.generate = generate;
         this.llm = llm;
         this.props = props;
-        this.indexBudget = indexBudget;
         this.indexService = indexService;
+        this.quotaService = quotaService;
         this.mapBuilder = mapBuilder;
         this.blueprintBuilder = blueprintBuilder;
         this.currentUser = currentUser;
@@ -109,6 +117,10 @@ public class ApiController {
 
     @GetMapping("/health")
     public Map<String, Object> health() {
+        if (props.auth() != null && props.auth().enabled() && !llm.available()
+                && (props.llm() == null || !"true".equalsIgnoreCase(props.llm().mock()))) {
+            throw new ApiException(503, "LLM_UNAVAILABLE", "模型服务不可用");
+        }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("status", "ok");
         resp.put("llmAvailable", llm.available());
@@ -119,9 +131,15 @@ public class ApiController {
         resp.put("indexConcurrency", indexService.indexConcurrency());
         resp.put("activeIndexCount", indexService.activeIndexCount());
         resp.put("indexQueueCount", indexService.indexQueueCount());
-        resp.put("indexTaskTokenBudget", indexBudget.taskTokenBudget());
+
         resp.put("reviewMaxRewrite", props.review().maxRewrite());
         resp.put("quotaEnabled", props.quota().enabled());
+        com.examhelper.billing.QuotaService.ServerSnapshot server = quotaService.serverSnapshot();
+        resp.put("serverQuota", Map.of(
+                "dailyLimit", server.dailyLimit(),
+                "used", server.used(),
+                "remaining", server.remaining(),
+                "date", server.usageDate()));
         resp.put("authEnabled", authEnabled());
         return resp;
     }
@@ -371,17 +389,18 @@ public class ApiController {
     @PatchMapping("/courses/{id}/documents/{docId}")
     public DocumentView patchDocument(@PathVariable String id, @PathVariable String docId,
                                       @RequestBody Map<String, String> body) {
-        requireCourse(id);
-        DocumentRow doc = db.getDocument(docId);
-        if (doc == null || !id.equals(doc.courseId())) {
-            throw new IllegalArgumentException("资料不存在");
-        }
+        requireCourseOwner(id);
         String role = body.getOrDefault("role", "").toUpperCase(Locale.ROOT);
         if (!List.of("LECTURE", "EXAM", "HOMEWORK", "OTHER").contains(role)) {
             throw new IllegalArgumentException("role 必须是 LECTURE / EXAM / HOMEWORK / OTHER");
         }
-        db.updateDocumentRole(docId, role);
-        return documentRetry.view(db.getDocument(docId));
+        if (documentRoleService == null) {
+            db.updateDocumentRole(docId, role);
+            return documentRetry.view(db.getDocument(docId));
+        }
+        DocumentRoleService.Result result = documentRoleService.updateRole(id, docId, role);
+        DocumentView view = documentRetry.view(result.document());
+        return DocumentView.withRebuild(view, result.rebuildRequired(), result.revision());
     }
 
     // ---------------- 任务 ----------------
@@ -459,6 +478,28 @@ public class ApiController {
         resp.put("cancelRequested", control != null && control.cancelRequested());
         resp.put("cancelRequestedAt", control == null ? null : control.cancelRequestedAt());
         resp.put("rawBaselineTokens", db.rawBaselineTokens(task.courseId()));
+        if (practiceRepository != null) {
+            resp.put("practices", practiceRepository.listPractices(id).stream()
+                    .map(item -> Map.of(
+                            "practiceId", item.practiceId(),
+                            "chapterKey", item.chapterKey(),
+                            "stem", item.practice().stem(),
+                            "sourceKind", item.practice().sourceKind().name(),
+                            "bankCategory", item.practice().bankCategory() == null
+                                    ? "" : item.practice().bankCategory().name(),
+                            "processing", item.practice().processing() == null
+                                    ? "" : item.practice().processing().name(),
+                            "answerOrigin", item.practice().answerOrigin().name(),
+                            "reused", item.reused(),
+                            "firstChapter", item.firstChapter() == null
+                                    ? "" : item.firstChapter()))
+                    .toList());
+            resp.put("practiceWarnings", db.querySql(
+                    "SELECT message FROM review_finding WHERE task_id=? "
+                            + "AND rule IN ('PRACTICE_COUNT_MISMATCH','FABRICATED_BANK_SOURCE',"
+                            + "'INVALID_P_CITATION') AND resolved=0 ORDER BY created_at",
+                    rs -> rs.getString(1), id));
+        }
         String planJson = db.getTaskPlan(id);
         if (planJson != null && !planJson.isBlank()) {
             try {
@@ -485,6 +526,21 @@ public class ApiController {
         resp.put("chunk", chunk);
         resp.put("document", doc);
         return resp;
+    }
+
+    @GetMapping("/question-units/{unitId}")
+    public com.examhelper.web.dto.QuestionUnitView questionUnit(@PathVariable String unitId) {
+        if (practiceRepository == null) {
+            throw ApiException.notFound("题目单元不存在");
+        }
+        com.examhelper.model.Models.QuestionUnit unit = practiceRepository.getUnit(unitId);
+        if (unit == null) {
+            throw ApiException.notFound("题目单元不存在");
+        }
+        requireCourse(unit.courseId());
+        return new com.examhelper.web.dto.QuestionUnitView(unit.unitId(), unit.familyId(),
+                unit.sourceRole(), unit.fullText(), unit.answerText(), unit.analysisText(),
+                unit.locations());
     }
 
     @GetMapping("/tasks/{id}/tokens")

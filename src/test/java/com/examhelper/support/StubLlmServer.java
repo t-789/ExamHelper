@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
 public final class StubLlmServer implements AutoCloseable {
 
     public enum Mode {
-        OK, RATE_LIMIT, SERVER_ERROR, INVALID_JSON
+        OK, RATE_LIMIT, SERVER_ERROR, INVALID_JSON, CONTEXT_ERROR
     }
 
     public enum AgentKind {
@@ -60,11 +60,17 @@ public final class StubLlmServer implements AutoCloseable {
     private final AtomicInteger maxConcurrent = new AtomicInteger();
     private final AtomicInteger barrierTimeouts = new AtomicInteger();
     private volatile Mode mode = Mode.OK;
+    private final java.util.Map<AgentKind, Mode> agentModes =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String content = "{\"html\":\"<h2>测试章节</h2><p>内容 [S1]</p>\",\"memory\":\"测试记忆\"}";
     private volatile boolean contentExplicit;
     private volatile boolean requestAware;
     private volatile List<String> contentSequence = List.of();
     private final AtomicInteger sequenceIndex = new AtomicInteger();
+    private volatile List<String> practiceSequence = List.of();
+    private final AtomicInteger practiceIndex = new AtomicInteger();
+    private volatile String finishReason = "stop";
+    private volatile List<String> finishReasonSequence = List.of();
     private final List<String> requestBodies = Collections.synchronizedList(new ArrayList<>());
     private final List<RecordedRequest> requests = Collections.synchronizedList(new ArrayList<>());
     private volatile long delayMs;
@@ -116,6 +122,11 @@ public final class StubLlmServer implements AutoCloseable {
         return this;
     }
 
+    public StubLlmServer mode(AgentKind kind, Mode mode) {
+        agentModes.put(kind, mode);
+        return this;
+    }
+
     public StubLlmServer content(String content) {
         this.content = content;
         this.contentExplicit = true;
@@ -127,6 +138,52 @@ public final class StubLlmServer implements AutoCloseable {
         this.contentSequence = List.of(contents);
         this.contentExplicit = true;
         this.sequenceIndex.set(0);
+        return this;
+    }
+
+    public StubLlmServer writerPractices(String practicesJson) {
+        return writerPracticesSequence(practicesJson);
+    }
+
+    public StubLlmServer writerPracticesSequence(String... practices) {
+        if (practices == null || practices.length == 0) {
+            this.practiceSequence = List.of("[]");
+        } else {
+            for (String practice : practices) {
+                try {
+                    if (!Json.MAPPER.readTree(practice).isArray()) {
+                        throw new IllegalArgumentException("practices 必须是 JSON 数组");
+                    }
+                } catch (IOException e) {
+                    throw new IllegalArgumentException("practices 必须是合法 JSON 数组", e);
+                }
+            }
+            this.practiceSequence = List.of(practices);
+        }
+        this.practiceIndex.set(0);
+        return this;
+    }
+
+    public StubLlmServer finishReason(String reason) {
+        if (!"stop".equals(reason) && !"length".equals(reason)) {
+            throw new IllegalArgumentException("finishReason 只支持 stop/length");
+        }
+        this.finishReason = reason;
+        this.finishReasonSequence = List.of();
+        return this;
+    }
+
+    public StubLlmServer finishReasonSequence(String... reasons) {
+        if (reasons == null || reasons.length == 0) {
+            this.finishReasonSequence = List.of();
+            return this;
+        }
+        for (String reason : reasons) {
+            if (!"stop".equals(reason) && !"length".equals(reason)) {
+                throw new IllegalArgumentException("finishReason 只支持 stop/length");
+            }
+        }
+        this.finishReasonSequence = List.of(reasons);
         return this;
     }
 
@@ -258,7 +315,7 @@ public final class StubLlmServer implements AutoCloseable {
                     Thread.currentThread().interrupt();
                 }
             }
-            Mode currentMode = mode;
+            Mode currentMode = agentModes.getOrDefault(kind, mode);
             if (currentMode == Mode.RATE_LIMIT) {
                 respond(exchange, 429, "{\"error\":{\"message\":\"rate limited\"}}");
                 return;
@@ -271,10 +328,16 @@ public final class StubLlmServer implements AutoCloseable {
                 respond(exchange, 200, "not-a-json");
                 return;
             }
+            if (currentMode == Mode.CONTEXT_ERROR) {
+                respond(exchange, 400, "{\"error\":{\"message\":\"context length exceeded\","
+                        + "\"type\":\"context_length_exceeded\",\"code\":\"context_length_exceeded\"}}");
+                return;
+            }
             String reply = replyFor(seq, kind, request);
             int[] usage = usageFor(seq);
             String body = "{\"id\":\"stub\",\"model\":\"stub-model\",\"choices\":[{\"index\":0,\"message\":"
-                    + "{\"role\":\"assistant\",\"content\":" + quote(reply) + "},\"finish_reason\":\"stop\"}],"
+                    + "{\"role\":\"assistant\",\"content\":" + quote(reply) + "},\"finish_reason\":"
+                    + quote(finishReasonFor(seq)) + "}],"
                     + "\"usage\":{\"prompt_tokens\":" + usage[0]
                     + ",\"prompt_cache_hit_tokens\":" + usage[1]
                     + ",\"completion_tokens\":" + usage[2] + "}}";
@@ -321,6 +384,19 @@ public final class StubLlmServer implements AutoCloseable {
         return sequence.get(index);
     }
 
+    private String finishReasonFor(int seq) {
+        List<String> sequence = finishReasonSequence;
+        return sequence.isEmpty() ? finishReason : sequence.get(Math.min(seq, sequence.size() - 1));
+    }
+
+    private String nextPractices() {
+        List<String> sequence = practiceSequence;
+        if (sequence.isEmpty()) {
+            return "[]";
+        }
+        return sequence.get(Math.min(practiceIndex.getAndIncrement(), sequence.size() - 1));
+    }
+
     private String replyFor(int seq, AgentKind kind, String request) {
         if (!contentSequence.isEmpty()) {
             return contentSequence.get(Math.min(sequenceIndex.getAndIncrement(),
@@ -331,7 +407,7 @@ public final class StubLlmServer implements AutoCloseable {
         }
         return switch (kind) {
             case INDEXER -> indexerReply(userContent(request));
-            case WRITER -> writerReply(userContent(request));
+            case WRITER -> writerReply(userContent(request), nextPractices());
             case REVIEWER -> "{\"findings\":[]}";
             default -> content;
         };
@@ -358,7 +434,7 @@ public final class StubLlmServer implements AutoCloseable {
         return sb.append("]}").toString();
     }
 
-    private static String writerReply(String user) {
+    private static String writerReply(String user, String practicesJson) {
         Set<String> numbers = new LinkedHashSet<>();
         Matcher matcher = SLOT_ID.matcher(user == null ? "" : user);
         while (matcher.find()) {
@@ -381,7 +457,7 @@ public final class StubLlmServer implements AutoCloseable {
         }
         citations.append(']');
         return "{\"html\":" + quote(html) + ",\"memory\":\"测试记忆\","
-                + "\"citations\":" + citations + "}";
+                + "\"citations\":" + citations + ",\"practices\":" + practicesJson + "}";
     }
 
     private static AgentKind classify(String request) {
