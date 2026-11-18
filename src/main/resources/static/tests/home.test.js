@@ -1,10 +1,16 @@
 import { equal } from './assert.js';
 import { createStore } from '../store.js';
+import { hasCancelAction } from '../components/confirm-dialog.js';
 import { quotaSummary, validateCourseName, validateCourseType } from '../model.js';
 
 export default {
   name: 'home',
   tests: [
+    ['信息弹窗可隐藏返回按钮且确认弹窗保留取消', () => {
+      equal(hasCancelAction({}), true);
+      equal(hasCancelAction({ cancelLabel: '返回填写' }), true);
+      equal(hasCancelAction({ cancelLabel: null }), false);
+    }],
     ['额度摘要只使用基础额度口径', () => {
       const summary = quotaSummary({
         effectiveDailyLimit: 200000,

@@ -2,11 +2,15 @@ import { h } from './feedback.js';
 
 let activeDialog = null;
 
+export function hasCancelAction(options = {}) {
+  return options.cancelLabel !== null;
+}
+
 export function confirmAction(options = {}) {
   const title = options.title || '请确认';
   const message = options.message || '';
   const confirmLabel = options.confirmLabel || '确认';
-  const cancelLabel = options.cancelLabel || '取消';
+  const cancelLabel = hasCancelAction(options) ? (options.cancelLabel || '取消') : null;
 
   return new Promise(resolve => {
     const previousFocus = document.activeElement;
@@ -16,7 +20,7 @@ export function confirmAction(options = {}) {
         message ? h('p', { className: 'dialog-message', text: message }) : null
       ]),
       h('div', { className: 'dialog-actions' }, [
-        h('button', {
+        cancelLabel === null ? null : h('button', {
           type: 'button',
           className: 'small',
           text: cancelLabel,

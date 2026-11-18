@@ -176,7 +176,7 @@ public class DocumentRetryService {
                         cleaned, estTokens, sha, "未提取到有效文本（疑似扫描版/纯图片，需 OCR）");
                 return;
             }
-            if (pages.size() >= 10 && cleaned.lowTextPages() >= pages.size() * 0.8) {
+            if (IngestService.hasLowTextPageRatio(ext, pages.size(), cleaned.lowTextPages())) {
                 finishLowText(retryId, documentId, sourceKey, pages.size(), rawChars, cleanChars,
                         cleaned, estTokens, sha,
                         "超过 80% 的页无法提取文字（疑似扫描版，需 OCR）");

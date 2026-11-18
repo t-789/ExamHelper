@@ -388,7 +388,7 @@ public class IndexService {
                     questionIndexService.indexCourse(ctx.courseId);
                 } catch (RuntimeException e) {
                     log.error("index question units failed course={} jobId={} runId={} reason={}",
-                            ctx.courseId, ctx.jobId, ctx.runId, e.toString());
+                            ctx.courseId, ctx.jobId, ctx.runId, e.toString(), e);
                     fail(ctx, "QUESTION_INDEX_FAILED");
                     return;
                 }

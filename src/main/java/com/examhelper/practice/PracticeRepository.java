@@ -73,7 +73,8 @@ public class PracticeRepository {
                             location.locEnd());
                 }
                 Object representative = db.querySql(
-                        "SELECT representative_unit_id FROM question_family WHERE family_id=?",
+                        "SELECT representative_unit_id FROM question_family WHERE family_id=? "
+                                + "AND representative_unit_id IS NOT NULL",
                         rs -> rs.getString(1), familyId).stream().findFirst().orElse(null);
                 if (representative == null) {
                     db.updateSql("UPDATE question_family SET representative_unit_id=? "

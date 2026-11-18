@@ -25,7 +25,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
         title: '请先完成索引',
         message: indexGateMessage(indexState),
         confirmLabel: '知道了',
-        cancelLabel: '返回'
+        cancelLabel: null
       });
       return;
     }

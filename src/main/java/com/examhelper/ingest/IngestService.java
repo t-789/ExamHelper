@@ -272,6 +272,13 @@ public class IngestService {
         states.put(courseId, new ImportState(status, message, total, done, phase));
     }
 
+    public static boolean hasLowTextPageRatio(String ext, int pageCount, int lowTextPages) {
+        String normalized = ext == null ? "" : ext.toLowerCase(java.util.Locale.ROOT);
+        boolean paginated = "pdf".equals(normalized) || "ppt".equals(normalized)
+                || "pptx".equals(normalized);
+        return paginated && pageCount >= 10 && lowTextPages >= pageCount * 0.8;
+    }
+
     private String processOne(String courseId, String jobId, String relPath, String ext, Path file)
             throws Exception {
         long size = Files.size(file);
@@ -294,7 +301,7 @@ public class IngestService {
         if (cleaned.cleanChars() == 0) {
             status = "LOW_TEXT";
             skipReason = "未提取到有效文本（疑似扫描版/纯图片，需 OCR）";
-        } else if (pages.size() >= 10 && cleaned.lowTextPages() >= pages.size() * 0.8) {
+        } else if (hasLowTextPageRatio(ext, pages.size(), cleaned.lowTextPages())) {
             status = "LOW_TEXT";
             skipReason = "超过 80% 的页无法提取文字（疑似扫描版，需 OCR）";
         } else if (cleaned.duplicatePages() > 0) {

@@ -1,6 +1,7 @@
 package com.examhelper.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.examhelper.ingest.TextExtractor.PageText;
@@ -74,5 +75,14 @@ class CleanerTest {
         );
         Cleaner.Result result = Cleaner.clean(pages);
         assertEquals(3, result.lowTextPages());
+    }
+
+    @Test
+    void paragraphRatioDoesNotMarkDocxAsScannedPages() {
+        assertFalse(IngestService.hasLowTextPageRatio("docx", 267, 229));
+        assertFalse(IngestService.hasLowTextPageRatio("doc", 254, 175));
+        assertTrue(IngestService.hasLowTextPageRatio("pdf", 100, 90));
+        assertTrue(IngestService.hasLowTextPageRatio("pptx", 20, 16));
+        assertFalse(IngestService.hasLowTextPageRatio("pdf", 9, 9));
     }
 }
