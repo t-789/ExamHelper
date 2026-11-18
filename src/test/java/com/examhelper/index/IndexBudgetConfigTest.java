@@ -4,6 +4,7 @@ import static com.examhelper.index.IndexTestSupport.awaitTerminal;
 import static com.examhelper.index.IndexTestSupport.seedFile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.examhelper.billing.QuotaService;
 import com.examhelper.billing.StopReasonArbiter;
@@ -44,6 +45,11 @@ class IndexBudgetConfigTest {
                 assertEquals(2, job.processedChunks());
                 assertEquals(0, job.tokenBudget(), "新任务不再写单任务预算");
                 assertEquals(2, stub.calls());
+                for (String body : stub.requestBodies()) {
+                    var request = com.examhelper.util.Json.MAPPER.readTree(body);
+                    assertFalse(request.has("max_tokens"));
+                    assertFalse(request.has("max_completion_tokens"));
+                }
             } finally {
                 executor.shutdownNow();
             }

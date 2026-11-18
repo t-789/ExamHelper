@@ -1,4 +1,5 @@
-import { h, replaceChildren, showError, showLoading } from '../../components/feedback.js';
+import { h, replaceChildren, showError, showLoading, toast } from '../../components/feedback.js';
+import { confirmAction } from '../../components/confirm-dialog.js';
 import { friendlyError } from '../../components/errors.js';
 import { COURSE_TYPES, formatNumber, projectImportState, projectIndexState } from '../../model.js';
 import { renderUpload } from './upload.js';
@@ -27,6 +28,7 @@ export async function renderCourse(ctx) {
         return null;
       }),
       api.get(`/api/courses/${courseId}/knowledge-map`).catch(() => null),
+      api.get(`/api/courses/${courseId}/review-chapters`).catch(() => []),
       api.get(`/api/courses/${courseId}/map`).catch(() => [])
     ]);
     payload = {
@@ -37,7 +39,8 @@ export async function renderCourse(ctx) {
       importState: results[4],
       indexState: results[5],
       map: results[6],
-      flatMap: results[7]
+      reviewChapters: results[7],
+      flatMap: results[8]
     };
   } catch (error) {
     const info = friendlyError(error, { title: '课程加载失败' });
@@ -62,6 +65,28 @@ export async function renderCourse(ctx) {
 
   const course = entry.course;
   const reload = () => renderCourse(ctx);
+  const deleteButton = h('button', {
+    type: 'button', className: 'small danger', text: '删除课程',
+    onclick: async () => {
+      if (deleteButton.disabled) return;
+      deleteButton.disabled = true;
+      try {
+        const confirmed = await confirmAction({
+          title: '确认删除课程？',
+          message: `将永久删除“${course.name}”的资料、索引、所有历史任务和指南。已消耗 token 不退还。`,
+          confirmLabel: '删除课程', cancelLabel: '保留课程', danger: true
+        });
+        if (!confirmed) return;
+        await api.del(`/api/courses/${encodeURIComponent(courseId)}`);
+        ctx.store.clearDraft(`generate:${courseId}`);
+        ctx.polling.stopAll();
+        toast('课程已删除');
+        ctx.navigate('home');
+      } catch (error) {
+        toast(friendlyError(error, { title: '删除失败' }).message);
+      } finally { deleteButton.disabled = false; }
+    }
+  });
   const sections = {
     upload: h('section', { className: 'card' }),
     documents: h('section', { className: 'card' }),
@@ -84,7 +109,8 @@ export async function renderCourse(ctx) {
         ]),
         h('h1', { text: course.name || '课程' }),
         h('p', { className: 'muted small', text: statsLine })
-      ])
+      ]),
+      deleteButton
     ]),
     sections.upload,
     sections.documents,
@@ -135,14 +161,16 @@ export async function renderCourse(ctx) {
   try {
     renderGenerate(sections.generate, ctx, course, {
       stats: payload.stats || {},
-      indexState: projectIndexState(payload.indexState || {})
+      indexState: projectIndexState(payload.indexState || {}),
+      chapters: payload.reviewChapters || [],
+      documents: payload.documents || []
     });
   } catch (error) {
     replaceChildren(sections.generate, h('div', { className: 'notice notice-error', text: friendlyError(error).message }));
   }
 
   try {
-    renderTasks(sections.tasks, payload.tasks);
+    renderTasks(sections.tasks, payload.tasks, { api, onChanged: reload });
   } catch (error) {
     replaceChildren(sections.tasks, h('div', { className: 'notice notice-error', text: friendlyError(error).message }));
   }

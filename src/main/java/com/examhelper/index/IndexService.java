@@ -102,7 +102,6 @@ public class IndexService {
     private final IndexProductValidator productValidator;
     private final Db db;
     private final QuotaService quotaService;
-    private final IndexBudgetProperties indexBudget;
     private final ExamHelperProperties props;
     private final StopReasonArbiter arbiter;
     private final IndexExecutionRegistry registry;
@@ -138,7 +137,6 @@ public class IndexService {
         this.productValidator = productValidator;
         this.db = db;
         this.quotaService = quotaService;
-        this.indexBudget = indexBudget;
         this.props = props;
         this.arbiter = arbiter;
         this.registry = registry;
@@ -295,34 +293,11 @@ public class IndexService {
         }
     }
 
-    /**
-     * 续跑准入：同一逻辑 job 跨 run 的实际 trace 累计已达当前生效阈值时拒绝，
-     * 不创建空调用 run，也不改写既有 PARTIAL + BUDGET_EXHAUSTED。
-     */
-    private void requireResumeBudget(String courseId) {
-        IndexJobRow job = db.currentIndexJob(courseId);
-        if (job == null || IndexStatus.DONE.name().equals(job.status())) {
-            return;
-        }
-        int budget = indexBudget.taskTokenBudget();
-        if (budget <= 0) {
-            return;
-        }
-        db.reconcileIndexJobTokensUsed(job.jobId());
-        IndexJobRow latest = db.getIndexJob(job.jobId());
-        int used = latest == null ? 0 : latest.tokensUsed();
-        if (used >= budget) {
-            log.info("index resume rejected course={} jobId={} reason=INDEX_BUDGET_EXHAUSTED "
-                    + "tokensUsed={} budget={}", courseId, job.jobId(), used, budget);
-            throw new ApiException(409, "INDEX_BUDGET_EXHAUSTED", "索引预算已耗尽，提高预算后可继续",
-                    Map.of("tokensUsed", used, "budget", budget));
-        }
-    }
-
     /** 准入与对账同事务：片段以 chunk_index 为准、文件计数按计划集合重算、
      * 用量按 job 关联 trace 累计；快照虚高不沿用、落后则修正为实际。
      */
     private IndexAdmission openIndex(String courseId, String ownerId) {
+        if (db.getCourse(courseId) == null) throw ApiException.notFound("课程不存在");
         IndexJobRow job = db.currentIndexJob(courseId);
         if (job != null && "RUNNING".equals(job.status())) {
             throw running();
@@ -567,8 +542,8 @@ public class IndexService {
     }
 
     /**
-     * 索引双闸门：用户候选、日额度、逻辑 job 跨 run 累计用量与本次 run 准入预算快照。
-     * 额度/预算形成的候选与 LLM 异常回退严格分离，命中后本批不再发起调用。
+     * 索引闸门：用户停止候选、用户日额度与服务器日额度。
+     * 日额度形成的候选与 LLM 异常回退严格分离，命中后本批不再发起调用。
      */
     private boolean gate(RunContext ctx, String ownerId) {
         if (hasPendingStop(ctx)) {

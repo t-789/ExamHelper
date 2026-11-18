@@ -117,10 +117,7 @@ public class ApiController {
 
     @GetMapping("/health")
     public Map<String, Object> health() {
-        if (props.auth() != null && props.auth().enabled() && !llm.available()
-                && (props.llm() == null || !"true".equalsIgnoreCase(props.llm().mock()))) {
-            throw new ApiException(503, "LLM_UNAVAILABLE", "模型服务不可用");
-        }
+        // 进程健康与模型配置分开：缺 Key 不影响登录/上传，索引与生成各自返回 503。
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("status", "ok");
         resp.put("llmAvailable", llm.available());
@@ -211,14 +208,57 @@ public class ApiController {
 
     @DeleteMapping("/courses/{id}")
     public Map<String, Object> deleteCourse(@PathVariable String id) {
-        requireCourse(id);
-        // 文件系统无法与 SQLite 同事务：先收集会话与来源键，DB 提交后清理。
-        List<String> uploadIds = db.listUploadSessionIds(id);
-        List<String> sourceKeys = db.listRetrySourceKeys(id);
-        db.deleteCourse(id);
-        uploadIds.forEach(uploadStorage::deleteSessionFiles);
+        List<String> uploadIds;
+        List<String> sourceKeys;
+        List<TaskRow> tasks;
+        synchronized (db) {
+            requireCourseOwner(id);
+            contentGuard.assertStable(id);
+            tasks = db.listTasks(id);
+            if (tasks.stream().anyMatch(t -> generate.isExecuting(t.id()) || !Db.terminalTask(t.status()))) {
+                throw ApiException.conflict("COURSE_BUSY", "课程仍有生成任务，请先停止任务并等待结束后再删除");
+            }
+            if (!db.querySql("SELECT 1 FROM upload_session WHERE course_id=? AND status='MERGING' LIMIT 1",
+                    rs -> 1, id).isEmpty()) {
+                throw ApiException.conflict("COURSE_BUSY", "资料正在合并，请稍后再删除课程");
+            }
+            uploadIds = db.listUploadSessionIds(id);
+            sourceKeys = db.listRetrySourceKeys(id);
+            db.deleteCourse(id);
+        }
+        // 文件清理放在 DB 锁外，避免大目录清理阻塞其他用户；与分片写入共用会话锁。
+        uploadIds.forEach(uploadId -> {
+            synchronized (uploadStorage.lockOf(uploadId)) { uploadStorage.deleteSessionFiles(uploadId); }
+        });
         sourceStorage.deleteAll(sourceKeys);
+        tasks.forEach(t -> deleteTaskOutput(t.id()));
         return Map.of("deleted", true);
+    }
+
+    @DeleteMapping("/tasks/{id}")
+    public Map<String, Object> deleteTask(@PathVariable String id) {
+        synchronized (db) {
+            requireTaskOwner(id);
+            if (generate.isExecuting(id)) {
+                throw ApiException.conflict("TASK_RUNNING", "请先停止任务并等待结束后再删除");
+            }
+            db.deleteTask(id);
+        }
+        deleteTaskOutput(id);
+        return Map.of("deleted", true);
+    }
+
+    private void deleteTaskOutput(String taskId) {
+        // 只删除服务端规定的输出路径，不使用客户端输入或数据库中的任意路径。
+        Path outputDir = Path.of(props.dataDir(), "output").toAbsolutePath().normalize();
+        Path output = outputDir.resolve(taskId + ".html").normalize();
+        if (!output.startsWith(outputDir) || !output.getParent().equals(outputDir)) return;
+        try {
+            Files.deleteIfExists(output);
+        } catch (IOException e) {
+            org.slf4j.LoggerFactory.getLogger(ApiController.class)
+                    .warn("历史任务已删除，但输出文件清理失败 task={}", taskId, e);
+        }
     }
 
     @GetMapping("/courses/{id}/documents")
@@ -349,6 +389,12 @@ public class ApiController {
         return indexService.stop(id);
     }
 
+    @GetMapping("/courses/{id}/review-chapters")
+    public List<Map<String, Object>> reviewChapters(@PathVariable String id) {
+        requireCourse(id);
+        return generate.reviewChapters(id);
+    }
+
     @GetMapping("/courses/{id}/knowledge-map")
     public Map<String, Object> knowledgeMapTree(@PathVariable String id,
                                                 @RequestParam(defaultValue = "latest") String version) {
@@ -406,13 +452,91 @@ public class ApiController {
     // ---------------- 任务 ----------------
 
     @PostMapping("/courses/{id}/tasks")
-    public TaskRow createTask(@PathVariable String id, @RequestBody Map<String, String> body) {
+    public TaskRow createTask(@PathVariable String id,
+                              @RequestBody(required = false) Map<String, Object> body) {
         requireCourse(id);
-        String request = body.getOrDefault("request", "").strip();
-        if (request.isEmpty()) {
-            request = "生成完整复习提纲";
+        return generate.createTask(id, requestOf(body), controlsOf(body));
+    }
+
+    @PostMapping("/courses/{id}/plan/preview")
+    public Map<String, Object> previewPlan(@PathVariable String id,
+                                           @RequestBody(required = false) Map<String, Object> body) {
+        requireCourse(id);
+        return generate.previewPlan(id, requestOf(body), controlsOf(body));
+    }
+
+    private static String requestOf(Map<String, Object> body) {
+        Object raw = body == null ? null : body.get("request");
+        String request = raw == null ? "" : String.valueOf(raw).strip();
+        return request.isEmpty() ? "生成完整复习提纲" : request;
+    }
+
+    private static com.examhelper.plan.PlanControls controlsOf(Map<String, Object> body) {
+        if (body == null) {
+            return com.examhelper.plan.PlanControls.NONE;
         }
-        return generate.createTask(id, request);
+        boolean explicit = body.containsKey("chapterNames") || body.containsKey("chapters");
+        java.util.Set<String> names = null;
+        if (body.containsKey("chapterNames")) {
+            if (!(body.get("chapterNames") instanceof java.util.List<?> list)) {
+                throw new ApiException(400, "INVALID_CHAPTER_SELECTION", "chapterNames 必须是章节名数组");
+            }
+            names = new java.util.LinkedHashSet<>();
+            for (Object item : list) {
+                if (!(item instanceof String text) || text.isBlank()) {
+                    throw new ApiException(400, "INVALID_CHAPTER_SELECTION", "章节名必须是非空字符串");
+                }
+                names.add(text.strip());
+            }
+        }
+        java.util.Set<Integer> chapters = null;
+        if (body.containsKey("chapters")) {
+            if (!(body.get("chapters") instanceof java.util.List<?> list)) {
+                throw new ApiException(400, "INVALID_CHAPTER_SELECTION", "chapters 必须是章号数组");
+            }
+            chapters = new java.util.LinkedHashSet<>();
+            for (Object item : list) {
+                int value = strictInt(item, "INVALID_CHAPTER_SELECTION", "章号必须是整数");
+                if (value <= 0) {
+                    throw new ApiException(400, "INVALID_CHAPTER_SELECTION", "章号必须是正整数");
+                }
+                chapters.add(value);
+            }
+        }
+        String depth = body.get("depth") instanceof String text && !text.isBlank()
+                ? text.strip() : null;
+        Integer practiceTotal = null;
+        if (body.containsKey("practiceTotal") && body.get("practiceTotal") != null) {
+            practiceTotal = strictInt(body.get("practiceTotal"), "INVALID_PRACTICE_COUNT", "题量必须是整数");
+            if (practiceTotal < 0) {
+                throw new ApiException(400, "INVALID_PRACTICE_COUNT", "题量不能为负数");
+            }
+        }
+        return new com.examhelper.plan.PlanControls(chapters, names, depth, practiceTotal, explicit);
+    }
+
+    private static int strictInt(Object item, String code, String message) {
+        if (item instanceof Integer value) {
+            return value;
+        }
+        if (item instanceof Number number) {
+            double value = number.doubleValue();
+            if (value != Math.rint(value)) {
+                throw new ApiException(400, code, message + "，不能是小数");
+            }
+            if (value > Integer.MAX_VALUE || value < Integer.MIN_VALUE) {
+                throw new ApiException(400, code, message);
+            }
+            return (int) value;
+        }
+        if (item instanceof String text && text.strip().matches("-?\\d+")) {
+            try {
+                return Integer.parseInt(text.strip());
+            } catch (NumberFormatException e) {
+                throw new ApiException(400, code, message);
+            }
+        }
+        throw new ApiException(400, code, message);
     }
 
     @GetMapping("/courses/{id}/tasks")
@@ -442,6 +566,16 @@ public class ApiController {
         return new TaskCancelResponse(id, result == ControlResult.ACCEPTED, result,
                 task == null ? null : task.status(), stopReason,
                 task == null ? null : task.error(), cancelMessage(result, task));
+    }
+
+    @PostMapping("/tasks/{id}/retry")
+    public TaskRow retryTask(@PathVariable String id) {
+        synchronized (db) {
+            requireTaskOwner(id);
+            TaskRow task = db.getTask(id);
+            contentGuard.assertStable(task.courseId());
+            return generate.retryTask(id);
+        }
     }
 
     /** 不阻塞到章节结束：只回写首个候选与当前真实状态。 */
@@ -538,9 +672,10 @@ public class ApiController {
             throw ApiException.notFound("题目单元不存在");
         }
         requireCourse(unit.courseId());
+        DocumentRow document = db.getDocument(unit.documentId());
         return new com.examhelper.web.dto.QuestionUnitView(unit.unitId(), unit.familyId(),
                 unit.sourceRole(), unit.fullText(), unit.answerText(), unit.analysisText(),
-                unit.locations());
+                unit.locations(), document == null ? "" : document.relPath());
     }
 
     @GetMapping("/tasks/{id}/tokens")
@@ -714,7 +849,7 @@ public class ApiController {
         return task;
     }
 
-    /** 停止类写操作只允许任务所有者；管理员与其他用户统一 404。 */
+    /** 任务停止/续跑/删除只允许所有者；管理员与其他用户统一 404。 */
     private void requireTaskOwner(String id) {
         requireTask(id);
         if (!authEnabled()) {

@@ -12,7 +12,7 @@ import { taskStatusBadge, taskStatusNotice } from './status.js';
 import { canCancelTask, cancelResponseNotice, partialReasonText, restoreTaskCancelState, taskCancelLabel } from './cancel-flow.js';
 import { shouldShowSoftTimeout } from '../course/cancel-flow.js';
 import { renderTokenDashboard } from '../../components/token-dashboard.js';
-import { renderReview } from '../../components/review-list.js';
+import { canRetryTask } from './retry-flow.js';
 
 function tokenSummary(detail) {
   const totals = computeTokenTotals(detail.tokens || {});
@@ -40,12 +40,20 @@ function tokenSummary(detail) {
   ]);
 }
 
-function header(detail, ctx, view, onCancel) {
+function header(detail, ctx, view, onCancel, onRetry) {
   const task = detail.task || {};
   const state = task.status;
   const sections = Array.isArray(detail.sections) ? detail.sections : [];
-  const canOpenGuide = state === 'DONE' || (state === 'PARTIAL' && sections.length > 0);
+  const canOpenGuide = state === 'DONE' || sections.length > 0;
   const actions = [];
+  if (canRetryTask(state)) {
+    actions.push(h('button', {
+      type: 'button', className: 'primary',
+      text: view.retrying ? '正在继续…' : '继续生成',
+      disabled: !!view.retrying,
+      onclick: onRetry
+    }));
+  }
   if (canOpenGuide) {
     actions.push(h('a', {
       className: 'button-link primary',
@@ -100,7 +108,22 @@ export async function renderTask(ctx) {
   let latest = detail;
 
   function draw() {
-    renderDetail(ctx, latest, view, requestCancel);
+    renderDetail(ctx, latest, view, requestCancel, requestRetry);
+  }
+
+  async function requestRetry() {
+    if (!canRetryTask(latest.task && latest.task.status) || view.retrying) return;
+    view.retrying = true;
+    draw();
+    try {
+      await api.post(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {});
+      toast('已继续生成，已完成章节会保留');
+      await renderTask(ctx); // 重新加载状态并恢复运行中的轮询
+    } catch (error) {
+      view.retrying = false;
+      draw();
+      toast(friendlyError(error, { title: '继续生成失败' }).message);
+    }
   }
 
   async function refreshDetail() {
@@ -180,21 +203,33 @@ export async function renderTask(ctx) {
   }
 }
 
-function renderDetail(ctx, detail, view, onCancel) {
+function renderDetail(ctx, detail, view, onCancel, onRetry) {
   const { host } = ctx;
   const task = detail.task || {};
   const sections = Array.isArray(detail.sections) ? detail.sections : [];
   const plan = detail.plan || null;
-  const warnings = Array.isArray(detail.warnings) ? detail.warnings : [];
-  const canOpenGuide = task.status === 'DONE' || (task.status === 'PARTIAL' && sections.length > 0);
+  const warnings = (Array.isArray(detail.warnings) ? detail.warnings : [])
+    .filter(message => !String(message).includes('质检'));
+  const canOpenGuide = task.status === 'DONE' || sections.length > 0;
 
   const chapterHost = h('section', { className: 'card' });
   renderChapters(chapterHost, plan, sections, task.status, task.stopReason);
 
   const children = [
-    header(detail, ctx, view, onCancel),
+    header(detail, ctx, view, onCancel, onRetry),
     taskStatusNotice(task)
   ];
+
+  if (task.status === 'FAILED' && sections.length > 0) {
+    children.push(h('div', { className: 'notice notice-warn', role: 'status' }, [
+      h('strong', { text: '任务中途失败，已完成章节仍可阅读' }),
+      h('p', {
+        className: 'notice-message',
+        text: `已完成 ${sections.length} 章；点击“继续生成”可从未完成章节接着生成，已完成内容和已消耗 token 均保留。`
+          + (task.error ? `原因：${task.error}` : '')
+      })
+    ]));
+  }
 
   if (view.stopping && shouldShowSoftTimeout({ stopping: true, requestedAt: view.requestedAt })) {
     children.push(h('div', { className: 'notice notice-info', role: 'status' }, [
@@ -215,30 +250,8 @@ function renderDetail(ctx, detail, view, onCancel) {
 
   if (!isRunningTaskStatus(task.status) && task.status !== 'UNKNOWN') {
     const dashboardHost = h('section', { className: 'card' });
-    const reviewHost = h('section', { className: 'card' });
-    children.push(dashboardHost, reviewHost);
+    children.push(dashboardHost);
     renderTokenDashboard(dashboardHost, { api: ctx.api, scope: 'task', id: task.id });
-    ctx.api.get(`/api/tasks/${encodeURIComponent(task.id)}/review`)
-      .then(review => renderReview(reviewHost, review, {
-        onLocate: chapter => {
-          const rows = Array.from(chapterHost.querySelectorAll('[data-chapter]'));
-          const target = rows.find(row => String(row.dataset.chapter || '') === String(chapter))
-            || rows.find(row => String(row.dataset.chapter || '').includes(String(chapter)));
-          if (!target) {
-            toast('未找到对应章节');
-            return;
-          }
-          if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        }
-      }))
-      .catch(error => {
-        replaceChildren(reviewHost, h('div', { className: 'notice notice-warn' }, [
-          h('strong', { text: '质检信息暂不可用' }),
-          h('p', { className: 'notice-message', text: (error && error.message) || '请稍后刷新。' })
-        ]));
-      });
   }
 
   children.push(h('section', { className: 'card' }, [
@@ -248,7 +261,7 @@ function renderDetail(ctx, detail, view, onCancel) {
         ? h('a', { className: 'small', href: `#/tasks/${encodeURIComponent(task.id)}/guide`, text: '打开指南工作区 →' })
         : h('span', {
             className: 'muted small',
-            text: task.status === 'PARTIAL' ? '部分完成但未生成可交付章节' : '仅完成或部分完成后可用'
+            text: sections.length === 0 ? '任务未生成可交付章节' : '已完成章节可阅读'
           })
     ]),
     canOpenGuide

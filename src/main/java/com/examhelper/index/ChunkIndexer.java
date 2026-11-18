@@ -55,7 +55,7 @@ public class ChunkIndexer {
         }
 
         /**
-         * 批开始前的双闸门：读取持久化候选、日额度与任务预算。
+         * 批开始前读取持久化停止候选及用户/服务器日额度。
          * 返回 false 表示本批不得再发起 LLM 调用，于批次边界停止。
          */
         default boolean beforeBatch(int batchIndex) {
@@ -176,7 +176,7 @@ public class ChunkIndexer {
                 try {
                     LlmClient.LlmResult result = llm.chat(ownerId, indexRunId,
                             "course:" + courseId, "Indexer", null, "flash", SYSTEM,
-                            buildUser(batch), true, props.index().maxOutputTokens());
+                            buildUser(batch), true, 0);
                     batchPromptTokens = result.promptTokens();
                     batchCompletionTokens = result.completionTokens();
                     promptTokens += batchPromptTokens;

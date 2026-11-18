@@ -34,8 +34,6 @@ examhelper:
     concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
     # auto：有 Key 时调用 flash；生产无 Key 时拒绝索引
     llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
-    # 推理 token 也计入 max_tokens，过小会导致 content 为空
-    max-output-tokens: ${EXAMHELPER_INDEX_MAX_OUTPUT:6144}
   upload:
     # 服务端允许 1～16 MiB，会话创建后不可变更
     chunk-size: ${EXAMHELPER_UPLOAD_CHUNK_SIZE:8MB}
@@ -44,15 +42,12 @@ examhelper:
   plan:
     default-budget: ${EXAMHELPER_PLAN_BUDGET:4000}
     default-depth: ${EXAMHELPER_PLAN_DEPTH:standard}
-    max-chapters: ${EXAMHELPER_PLAN_MAX_CHAPTERS:30}
   retrieve:
     max-chunks-per-chapter: ${EXAMHELPER_RETRIEVE_MAX_CHUNKS:8}
-  write:
-    max-output-tokens: ${EXAMHELPER_WRITE_MAX_OUTPUT:8192}
-    max-input-chars: ${EXAMHELPER_WRITE_MAX_INPUT_CHARS:12000}
   review:
     # 有 Key 时对每章做一次 LLM 复核；无 Key 或置 false 时只跑规则质检
     llm-enabled: ${EXAMHELPER_REVIEW_LLM:true}
+    # 任务级累计重写上限（不是每章一次）；达到后仅保留质检标记，不再重写
     max-rewrite: ${EXAMHELPER_REVIEW_MAX_REWRITE:1}
     context-chars: ${EXAMHELPER_REVIEW_CONTEXT_CHARS:400}
     # 需要从 WARNING 升级为 FATAL 的 LLM 规则，逗号分隔；默认空表示只标记不拦

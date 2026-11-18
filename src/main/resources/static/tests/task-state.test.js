@@ -1,4 +1,7 @@
 import { deepEqual, equal } from './assert.js';
+import { taskListItem } from '../views/course/tasks.js';
+import { renderTask } from '../views/task/index.js';
+import { textOf } from './fake-dom.js';
 import {
   chapterProgress,
   isRunningTaskStatus,
@@ -17,6 +20,90 @@ const PLAN = {
 export default {
   name: 'task-state',
   tests: [
+    ['仅终态历史任务显示删除按钮，任务链接独立可访问', () => {
+      for (const status of ['DONE', 'FAILED', 'PARTIAL', 'PENDING', 'RUNNING']) {
+        const item = taskListItem({ id: 't1', status }, { api: {} });
+        equal(item.querySelectorAll('button').filter(button => button.textContent === '删除').length,
+          ['DONE', 'FAILED', 'PARTIAL'].includes(status) ? 1 : 0);
+        equal(item.querySelectorAll('button').some(button => button.textContent === '继续生成'),
+          ['FAILED', 'PARTIAL'].includes(status));
+        equal(item.querySelector('a').getAttribute('href'), '#/tasks/t1');
+      }
+    }],
+    ['任务页不请求或展示质检结果但保留用户所需的停止提示', async () => {
+      const calls = [];
+      const host = document.createElement('main');
+      await renderTask({ host, route: { params: { id: 't1' } }, polling: {}, api: {
+        get: async url => {
+          calls.push(url);
+          if (url.includes('/tokens')) return {};
+          return { task: { id: 't1', status: 'DONE' }, sections: [],
+            warnings: ['内部质检问题', '题库题不足，已补充题目'] };
+        }
+      } });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      equal(calls.some(url => url.endsWith('/review')), false);
+      equal(textOf(host).includes('质检'), false);
+      equal(textOf(host).includes('题库题不足'), true);
+    }],
+    ['继续生成沿用任务且重复点击只发一次请求并恢复轮询', async () => {
+      const host = document.createElement('main');
+      const posts = [];
+      const polls = [];
+      let resume;
+      let running = false;
+      const ctx = { host, route: { params: { id: 'task/1' } },
+        polling: { start: (...args) => polls.push(args) }, api: {
+          get: async url => url.endsWith('/tokens') ? {} : {
+            task: { id: 'task/1', courseId: 'c1', status: running ? 'RUNNING' : 'FAILED' },
+            sections: [{ idx: 0, chapter: '第一章 绪论' }], plan: PLAN
+          },
+          post: async (url, body) => {
+            posts.push({ url, body });
+            await new Promise(resolve => { resume = resolve; });
+            running = true;
+          }
+        } };
+      await renderTask(ctx);
+      const retry = host.querySelectorAll('button').find(button => button.textContent === '继续生成');
+      equal(!!retry, true);
+      retry.click();
+      retry.click();
+      equal(posts.length, 1);
+      equal(posts[0].url, '/api/tasks/task%2F1/retry');
+      equal(host.querySelectorAll('button').find(button => button.textContent === '正在继续…').hasAttribute('disabled'), true);
+      resume();
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      equal(polls.length, 1);
+      equal(polls[0][0], 'task:task/1');
+      equal(textOf(host).includes('第一章 绪论'), true);
+    }],
+    ['继续生成失败时按钮恢复可点击', async () => {
+      const host = document.createElement('main');
+      let posts = 0;
+      await renderTask({ host, route: { params: { id: 't1' } }, polling: {}, api: {
+        get: async url => url.endsWith('/tokens') ? {} : {
+          task: { id: 't1', status: 'PARTIAL' }, sections: [], plan: PLAN
+        },
+        post: async () => { posts++; throw new Error('今日额度不足'); }
+      } });
+      host.querySelectorAll('button').find(button => button.textContent === '继续生成').click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      equal(posts, 1);
+      equal(host.querySelectorAll('button').find(button => button.textContent === '继续生成').disabled, false);
+    }],
+    ['历史任务列表继续生成使用原任务并刷新列表', async () => {
+      let posts = 0;
+      let changed = 0;
+      const item = taskListItem({ id: 't1', status: 'FAILED' }, {
+        api: { post: async url => { equal(url, '/api/tasks/t1/retry'); posts++; } },
+        onChanged: async () => { changed++; }
+      });
+      item.querySelectorAll('button').find(button => button.textContent === '继续生成').click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      equal(posts, 1);
+      equal(changed, 1);
+    }],
     ['五种任务状态与未知状态', () => {
       equal(projectTaskState('PENDING').label, '等待生成');
       equal(projectTaskState('RUNNING').label, '生成中');

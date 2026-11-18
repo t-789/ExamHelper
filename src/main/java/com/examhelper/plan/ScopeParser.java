@@ -24,12 +24,13 @@ public final class ScopeParser {
             "每\\s*章\\s*(\\d+|[一二三四五六七八九十两]+)\\s*道");
     private static final Pattern PRACTICE_TOTAL = Pattern.compile(
             "(\\d+|[一二三四五六七八九十两]+)\\s*道");
-    private static final Pattern PRACTICE_HINT = Pattern.compile(
-            "出题|练习|做题|自测|题目|配题|道题");
     private static final Pattern PRACTICE_AT_MOST = Pattern.compile(
             "(?:最多|至多|不超过)\\s*(\\d+|[一二三四五六七八九十两]+)\\s*道");
     private static final Pattern PRACTICE_AT_LEAST = Pattern.compile(
             "至少\\s*(\\d+|[一二三四五六七八九十两]+)\\s*道");
+    /** 「不要出题」「无需练习」等否定表达：本次不配题，即使同时出现数字。 */
+    private static final Pattern NO_PRACTICE = Pattern.compile(
+            "(?:不要|不需要|不用|无需|不必|别)\\s*(?:再\\s*)?(?:出题|练习|做题|自测|题目|配题|道题)");
     private static final Pattern SIMPLE_RANGE = Pattern.compile(
             "(?<!第)\\s*(\\d{1,2}|[一二三四五六七八九])\\s*(?:到|至|-|~|—)\\s*(\\d{1,2}|[一二三四五六七八九])\\s*章");
     private static final Pattern COMPACT = Pattern.compile(
@@ -52,7 +53,8 @@ public final class ScopeParser {
         Long practiceMinimum = 0L;
         Long practiceMaximum = null;
         boolean perChapterScope = false;
-        if (!formulaOnly) {
+        boolean noPractice = !formulaOnly && NO_PRACTICE.matcher(raw).find();
+        if (!formulaOnly && !noPractice) {
             Matcher atMost = PRACTICE_AT_MOST.matcher(raw);
             Matcher atLeast = PRACTICE_AT_LEAST.matcher(raw);
             Matcher perChapter = PRACTICE_PER_CHAPTER.matcher(raw);
@@ -74,11 +76,7 @@ public final class ScopeParser {
                 practiceMode = PracticeMode.EXACT;
                 practiceTarget = positiveLong(total.group(1));
                 practiceMinimum = practiceTarget;
-            } else if (PRACTICE_HINT.matcher(raw).find()) {
-                practiceMode = PracticeMode.EXACT;
-                practiceTarget = 1L;
-                practiceMinimum = 1L;
-                perChapterScope = true;
+
             }
         }
         int practiceTotal = practiceMode != PracticeMode.NONE && !perChapterScope

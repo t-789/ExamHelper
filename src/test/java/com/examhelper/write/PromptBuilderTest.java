@@ -18,6 +18,16 @@ class PromptBuilderTest {
     private final Course course = new Course("c1", "概率论", "HARD", 0);
 
     @Test
+    void formulaJsonExampleParsesWithLatexBackslashesIntact() throws Exception {
+        String system = PromptBuilder.FIXED_PREFIX;
+        String example = system.split("合法完整示例：", 2)[1].split("。", 2)[0];
+        var node = com.examhelper.util.Json.MAPPER.readTree(example);
+        assertEquals("<h2>运动学</h2><p>\\(v=\\frac{dx}{dt}\\) [S1]</p>",
+                node.path("html").asText());
+        assertTrue(node.path("practices").isArray());
+    }
+
+    @Test
     void fixedPrefixIsByteIdenticalAcrossChapters() {
         ChunkRow c1 = chunk("k1", "第一章材料：条件概率定义");
         ChunkRow c2 = chunk("k2", "第二章材料：随机变量分布");

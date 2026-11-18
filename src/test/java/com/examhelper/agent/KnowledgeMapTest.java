@@ -118,6 +118,51 @@ class KnowledgeMapTest {
                 .allMatch(d -> "OK".equals(d.status())));
     }
 
+    @Test
+    void parsesSectionNumberedNames() {
+        assertEquals(3, KnowledgeMap.chapterNumber("3-1 引言"));
+        assertEquals(1, KnowledgeMap.sectionNumber("3-1 引言"));
+        assertEquals("第三章 引言", KnowledgeMap.normalizeChapterName("3-1 引言"));
+        assertEquals(0, KnowledgeMap.sectionNumber("3真空中的静电场"));
+        assertEquals(0, KnowledgeMap.chapterNumber("25-26-2-大学物理D-期末"));
+    }
+
+    @Test
+    void mergesSectionFilesIntoOneLogicalChapter() {
+        List<DocumentRow> docs = List.of(
+                doc("d1", "电路/3-1 引言.pdf"),
+                doc("d2", "电路/3-2 换路定则.pdf"),
+                doc("d3", "电路/3-7 一阶电路的三要素法.pdf")
+        );
+        List<ChunkRow> chunks = List.of(chunk("c1", "d1"), chunk("c2", "d2"), chunk("c3", "d3"));
+
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.build(docs, chunks);
+
+        assertEquals(1, chapters.size());
+        assertEquals("第三章", chapters.get(0).name());
+        assertEquals(List.of("3-1 引言", "3-2 换路定则", "3-7 一阶电路的三要素法"),
+                chapters.get(0).documents().stream()
+                        .map(d -> d.relPath().substring(d.relPath().lastIndexOf('/') + 1)
+                                .replaceAll("\\.[^.]+$", ""))
+                        .toList());
+        assertEquals(3, chapters.get(0).chunks().size());
+    }
+
+    @Test
+    void usesChapterTitleDocumentForSectionGroup() {
+        List<DocumentRow> docs = List.of(
+                doc("d1", "电路/3-1 引言.pdf"),
+                doc("d2", "电路/第三章 动态电路的时域分析.docx")
+        );
+        List<ChunkRow> chunks = List.of(chunk("c1", "d1"), chunk("c2", "d2"));
+
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.build(docs, chunks);
+
+        assertEquals(1, chapters.size());
+        assertEquals("第三章 动态电路的时域分析", chapters.get(0).name());
+        assertEquals(2, chapters.get(0).documents().size());
+    }
+
     private static DocumentRow doc(String id, String path) {
         return new DocumentRow(id, "course", path, "ppt", "LECTURE", 1, 100, 90, 0, "", "OK", 63, 0, 0);
     }

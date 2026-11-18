@@ -40,12 +40,17 @@ function citationContent(payload) {
 
 export function questionUnitContent(unit) {
   const source = unit || {};
+  const locations = Array.isArray(source.locations) ? source.locations : [];
   return h('div', { className: 'citation-detail' }, [
     h('dl', { className: 'citation-meta' }, [
       h('dt', { text: '资料类别' }),
       h('dd', { text: source.sourceRole === 'EXAM' ? '真题试卷' : '练习作业' }),
-      h('dt', { text: '位置数量' }),
-      h('dd', { text: String((source.locations || []).length) })
+      h('dt', { text: '文件' }),
+      h('dd', { className: 'path', text: source.documentPath || '来源文件缺失' }),
+      h('dt', { text: '位置' }),
+      h('dd', { text: locations.length
+        ? locations.map(location => locationLabel(location)).join('、')
+        : '位置未知' })
     ]),
     h('h3', { text: '完整题目原文' }),
     h('pre', { className: 'citation-text', text: source.fullText || '该题目没有可展示的原文。' }),

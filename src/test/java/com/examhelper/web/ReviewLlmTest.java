@@ -90,6 +90,48 @@ class ReviewLlmTest {
         assertTrue(reviewerFailed, "trace 应记录失败的复核调用");
     }
 
+    @Test
+    void providerTruncationDuringReviewKeepsModelLimitCode() throws Exception {
+        stub.mode(StubLlmServer.AgentKind.REVIEWER, StubLlmServer.Mode.OK);
+        stub.requestAware();
+        stub.finishReason("stop");
+        String courseId = createCourse("复核服务截断课程");
+        uploadAndWait(courseId);
+        int before = stub.calls();
+        java.util.List<String> reasons = new java.util.ArrayList<>(
+                java.util.Collections.nCopies(before + 1, "stop"));
+        reasons.add("length");
+        stub.finishReasonSequence(reasons.toArray(String[]::new));
+        String taskId = createTask(courseId);
+        JsonNode task = awaitTask(taskId, "FAILED", 30);
+        assertEquals("MODEL_OUTPUT_LIMIT", task.path("task").path("errorCode").asText());
+        assertEquals(before + 2, stub.calls(), "服务侧截断不得触发相同调用重试");
+        assertTrue(db.listTraces(taskId).stream().anyMatch(t -> "Reviewer".equals(t.agent())));
+        for (String body : stub.requestBodies().subList(before, stub.requestBodies().size())) {
+            JsonNode request = Json.MAPPER.readTree(body);
+            assertFalse(request.has("max_tokens"));
+            assertFalse(request.has("max_completion_tokens"));
+        }
+        stub.finishReason("stop");
+        mvc.perform(post("/api/tasks/{id}/retry", taskId)).andExpect(status().isOk());
+        awaitTask(taskId, "DONE", 30);
+    }
+
+    @Test
+    void reviewCanCompleteBeyondFormer4096TokenLimit() throws Exception {
+        stub.mode(StubLlmServer.AgentKind.REVIEWER, StubLlmServer.Mode.OK);
+        stub.requestAware().finishReason("stop").usage(100, 0, 9000);
+        String courseId = createCourse("复核取消输出上限课程");
+        uploadAndWait(courseId);
+        String taskId = createTask(courseId);
+        JsonNode task = awaitTask(taskId, "DONE", 30);
+        assertEquals("DONE", task.path("task").path("status").asText());
+        assertTrue(db.listTraces(taskId).stream().anyMatch(t -> "Reviewer".equals(t.agent())
+                && t.completionTokens() == 9000));
+        String body = stub.requestBodies(StubLlmServer.AgentKind.REVIEWER).getLast();
+        assertFalse(Json.MAPPER.readTree(body).has("max_tokens"));
+    }
+
     private String createCourse(String name) throws Exception {
         String body = mvc.perform(post("/api/courses")
                         .contentType(MediaType.APPLICATION_JSON)

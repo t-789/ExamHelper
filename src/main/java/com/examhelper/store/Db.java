@@ -178,6 +178,9 @@ public class Db {
 
     public synchronized void deleteCourse(String id) {
         inTransaction(() -> {
+            if (listTasks(id).stream().anyMatch(t -> !terminalTask(t.status()))) {
+                throw com.examhelper.web.ApiException.conflict("COURSE_BUSY", "课程仍有生成任务，请先停止任务并等待结束后再删除");
+            }
             update("DELETE FROM task_practice_citation WHERE practice_id IN "
                     + "(SELECT practice_id FROM task_practice WHERE task_id IN "
                     + "(SELECT id FROM task WHERE course_id=?))", id);
@@ -205,6 +208,7 @@ public class Db {
             update("DELETE FROM section_memory WHERE task_id IN (SELECT id FROM task WHERE course_id=?)", id);
             update("DELETE FROM review_finding WHERE task_id IN (SELECT id FROM task WHERE course_id=?)", id);
             update("DELETE FROM task_event WHERE task_id IN (SELECT id FROM task WHERE course_id=?)", id);
+            update("DELETE FROM feedback WHERE task_id IN (SELECT id FROM task WHERE course_id=?)", id);
             update("""
                     DELETE FROM agent_trace WHERE task_id IN (SELECT id FROM task WHERE course_id=?)
                       OR task_id=? OR index_run_id IN (SELECT run_id FROM index_run WHERE job_id IN
@@ -442,6 +446,9 @@ public class Db {
     // ---------------- task ----------------
 
     public synchronized void insertTask(TaskRow t) {
+        if (getCourse(t.courseId()) == null) {
+            throw com.examhelper.web.ApiException.notFound("课程不存在");
+        }
         update("""
                 INSERT INTO task(id,course_id,request,status,error,baseline_tokens,output_path,
                   created_at,finished_at,invite_code,depth,need_practice,scope_json,tokens_used,user_id)
@@ -453,6 +460,15 @@ public class Db {
 
     public synchronized void setTaskErrorCode(String id, String errorCode) {
         update("UPDATE task SET error_code=? WHERE id=?", errorCode, id);
+    }
+
+    /** 原任务续跑：只清除本次运行控制状态，章节、计划、用量及历史记录全部保留。 */
+    public synchronized boolean resumeTask(String id) {
+        return updateCount("""
+                UPDATE task SET status='PENDING',error=NULL,error_code=NULL,finished_at=0,
+                  stop_reason=NULL,cancel_requested=0,cancel_requested_at=NULL,
+                  pending_stop_reason=NULL,pending_stop_at=NULL
+                WHERE id=? AND status IN ('FAILED','PARTIAL')""", id) > 0;
     }
 
     public synchronized void setTaskStatus(String id, String status, String error) {
@@ -527,6 +543,23 @@ public class Db {
     }
 
     /**
+     * 启动恢复：本进程已无执行体的生成任务。
+     */
+    public synchronized java.util.List<TaskRow> resumableGenerationTasks() {
+        return query("SELECT * FROM task WHERE status IN ('PENDING','RUNNING') ORDER BY created_at",
+                this::mapTask);
+    }
+
+    /** 生成任务中断终态：只对仍为 PENDING/RUNNING 的任务生效，保留 output_path 与已提交章节。 */
+    public synchronized boolean markTaskInterrupted(String id, int tokensUsed, long now) {
+        return updateCount("""
+                UPDATE task SET status='FAILED', error=?, error_code='TASK_INTERRUPTED',
+                  finished_at=?, tokens_used=?, stop_reason=NULL
+                WHERE id=? AND status IN ('PENDING','RUNNING')""",
+                "进程中断，已保留完成章节", now, tokensUsed, id) > 0;
+    }
+
+    /**
      * 生成终态单条条件更新：候选先于终态存在时形成 PARTIAL 并复制唯一原因，
      * 否则按调用方给出的 DONE/FAILED 收尾；DONE/FAILED 不携带 stop_reason。
      * cancel_requested/cancel_requested_at 只由用户停止候选写入，额度/预算候选不得改写。
@@ -587,6 +620,27 @@ public class Db {
 
     public synchronized List<TaskRow> listTasks(String courseId) {
         return query("SELECT * FROM task WHERE course_id=? ORDER BY created_at DESC", this::mapTask, courseId);
+    }
+
+    public static boolean terminalTask(String status) {
+        return "DONE".equals(status) || "FAILED".equals(status) || "PARTIAL".equals(status);
+    }
+
+    /** 删除历史任务不退还用量：user_daily_usage/server_daily_usage 保持不变。 */
+    public synchronized void deleteTask(String id) {
+        TaskRow task = getTask(id);
+        if (task == null) throw com.examhelper.web.ApiException.notFound("任务不存在");
+        if (!terminalTask(task.status())) {
+            throw com.examhelper.web.ApiException.conflict("TASK_RUNNING", "请先停止任务并等待结束后再删除");
+        }
+        inTransaction(() -> {
+            update("DELETE FROM task_practice_citation WHERE practice_id IN (SELECT practice_id FROM task_practice WHERE task_id=?)", id);
+            for (String table : List.of("task_question_usage", "task_practice", "chapter_generation_state",
+                    "chapter_practice_plan", "section", "section_memory", "review_finding", "task_event", "feedback", "agent_trace")) {
+                update("DELETE FROM " + table + " WHERE task_id=?", id);
+            }
+            update("DELETE FROM task WHERE id=?", id);
+        });
     }
 
     // ---------------- section ----------------
@@ -1095,6 +1149,7 @@ public class Db {
     }
 
     public synchronized void insertUploadSession(UploadSessionRow s) {
+        if (getCourse(s.courseId()) == null) throw com.examhelper.web.ApiException.notFound("课程不存在");
         update("""
                 INSERT INTO upload_session(upload_id,course_id,owner_id,client_token,file_name,
                   file_size,last_modified,chunk_size,total_chunks,received_chunks,status,

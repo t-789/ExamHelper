@@ -101,6 +101,8 @@ class SecurityMatrixTest {
                     .cookie(cookieOf(cookie)), courseId, taskId, uploadId, docId);
             assertNotFound(post("/api/tasks/{id}/cancel", taskId)
                     .cookie(cookieOf(cookie)), courseId, taskId, uploadId, docId);
+            assertNotFound(post("/api/tasks/{id}/retry", taskId)
+                    .cookie(cookieOf(cookie)), courseId, taskId, uploadId, docId);
             assertNotFound(get("/api/courses/{id}/upload-sessions", courseId)
                     .param("active", "true").cookie(cookieOf(cookie)),
                     courseId, taskId, uploadId, docId);

@@ -64,7 +64,13 @@ public class LlmClient {
     public LlmResult chat(String taskId, String agent, String tier, String system, String user,
                           boolean jsonMode) {
         return chat(null, taskId, agent, null, tier, system, user, jsonMode,
-                props.write() == null ? 3000 : props.write().maxOutputTokens());
+                0);
+    }
+
+    /** 不设置应用侧单次输出 token 上限；输出容量由模型服务决定。 */
+    public LlmResult chat(String userId, String taskId, String agent, String chapter, String tier,
+                          String system, String user, boolean jsonMode) {
+        return chat(userId, taskId, agent, chapter, tier, system, user, jsonMode, 0);
     }
 
     /** tier: flash(便宜) / pro(强)；chapter 用于 trace 归属，可为 null。 */
@@ -82,7 +88,10 @@ public class LlmClient {
         return chat(userId, null, taskId, agent, chapter, tier, system, user, jsonMode, maxTokens);
     }
 
-    /** indexRunId 仅用于索引 trace 关联；task_id（看板键）保持原口径。 */
+    /**
+     * indexRunId 仅用于索引 trace 关联；task_id（看板键）保持原口径。
+     * maxTokens 为旧调用方兼容参数，已不再限制输出，不发送 max_tokens/max_completion_tokens。
+     */
     public LlmResult chat(String userId, String indexRunId, String taskId, String agent,
                           String chapter, String tier, String system, String user,
                           boolean jsonMode, int maxTokens) {
@@ -94,7 +103,6 @@ public class LlmClient {
         body.put("model", model);
         body.put("temperature", 0.3);
         body.put("stream", false);
-        body.put("max_tokens", Math.max(64, maxTokens));
         ArrayNode messages = body.putArray("messages");
         messages.addObject().put("role", "system").put("content", system);
         messages.addObject().put("role", "user").put("content", user);
@@ -147,13 +155,15 @@ public class LlmClient {
                         completion, finishReason.isEmpty() ? "unknown" : finishReason, latency);
                 if ("length".equals(finishReason)) {
                     throw new ModelLimitException("MODEL_OUTPUT_LIMIT",
-                            "模型输出达到 max_tokens（finish_reason=length）");
+                            "模型服务截断输出（finish_reason=length）；应用未设置单次输出 token 上限");
                 }
                 if (content.isBlank()) {
                     throw new LlmUnavailableException("LLM 返回空 content");
                 }
                 return new LlmResult(content, model, prompt, cacheHit, completion);
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException | ModelLimitException e) {
+                throw e;
+            } catch (LlmUnavailableException e) {
                 throw e;
             } catch (Exception e) {
                 last = e;

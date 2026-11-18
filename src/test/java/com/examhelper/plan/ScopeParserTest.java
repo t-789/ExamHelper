@@ -119,10 +119,17 @@ class ScopeParserTest {
         assertEquals(2, perChapter.practicePerChapter());
 
         PlanSpec vague = ScopeParser.parse("配几道练习题", 6, "standard");
-        assertEquals(1, vague.practicePerChapter());
+        assertFalse(vague.needPractice());
 
         PlanSpec none = ScopeParser.parse("给我一份复习大纲", 6, "standard");
         assertFalse(none.needPractice());
+
+        PlanSpec negative = ScopeParser.parse("只看第三章，不要出题", 6, "standard");
+        assertFalse(negative.needPractice());
+        assertEquals(Set.of(3), negative.chapterIndexes());
+
+        PlanSpec negativePractice = ScopeParser.parse("整理第 2 章，不需要练习题", 6, "standard");
+        assertFalse(negativePractice.needPractice());
 
         PlanSpec uncapped = ScopeParser.parse("配 100 道题", 6, "standard");
         assertEquals(100, uncapped.practiceTotal());

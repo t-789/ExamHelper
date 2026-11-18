@@ -33,6 +33,9 @@ public class PromptBuilder {
             5. 语言紧凑，直接给结论、方法、易错点；不要写"本文由 AI 生成"等过程性说明。
             6. 不要输出 <script>、外部链接或 Markdown 代码块。
             7. 数学公式必须用 LaTeX：行内 \\(...\\)，独立公式 \\[...\\]；不要输出私用区符号或公式截图描述。
+               输出的是 JSON 文本，所有字符串中的 LaTeX 反斜杠必须写成两个反斜杠，双引号必须转义。
+               包括公式定界符和命令（如 frac、beta、theta），不要把命令开头写成 JSON 的换行、退格或制表符转义。
+               合法完整示例：{"html":"<h2>运动学</h2><p>\\\\(v=\\\\frac{dx}{dt}\\\\) [S1]</p>","memory":"速度定义","citations":["S1"],"practices":[]}。
             8. JSON 必须同时包含 practices 数组；N=0 时输出 []。每道题字段：
    stem、answer、analysis、sourceKind(BANK/SELF)、bankCategory(EXAM/HOMEWORK/null)、
    processing(ORIGINAL/ADAPTED/null)、answerOrigin(SOURCE/MODEL_DERIVED)、

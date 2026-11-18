@@ -1,8 +1,11 @@
 import { h, replaceChildren } from '../../components/feedback.js';
 import { formatNumber } from '../../model.js';
 
+const PRIORITY_CLASS = { 必会: 'must', 常考: 'often', 了解: 'know', 查表定位: 'lookup' };
+
 function nodeTitle(node, index) {
-  const raw = node && (node.name ?? node.title ?? node.chapter ?? node.heading);
+  const raw = node && (node.name ?? node.title ?? node.chapter ?? node.heading
+    ?? node.summary ?? node.point);
   return String(raw ?? '').trim() || `第 ${index + 1} 项`;
 }
 
@@ -14,24 +17,41 @@ function nodeChildren(node) {
   return [];
 }
 
-function renderNode(node, index, depth) {
+function leafMeta(node, source) {
+  const parts = [];
+  if (node.locKind) parts.push(`${node.locKind} ${node.locStart}`);
+  if (source) parts.push(source);
+  return parts.join(' · ');
+}
+
+function renderNode(node, index, depth, source) {
   const children = nodeChildren(node);
   const label = nodeTitle(node, index);
   const tokens = node && (node.estTokens ?? node.tokens);
-  const meta = tokens ? ` · 约 ${formatNumber(tokens)} tokens` : '';
+  const meta = tokens ? `约 ${formatNumber(tokens)} tokens` : '';
   if (!children.length) {
+    const priority = String(node.priority || '').trim();
+    const location = leafMeta(node, source);
+    const extra = [location, meta].filter(Boolean).join(' · ');
     return h('li', { className: `tree-leaf depth-${depth}` }, [
-      h('span', { text: label }),
-      meta ? h('span', { className: 'muted small', text: meta }) : null
-    ]);
+      h('div', { className: 'row space-between' }, [
+        h('span', { text: label }),
+        priority
+          ? h('span', { className: `badge ${PRIORITY_CLASS[priority] || 'know'}`, text: priority })
+          : null
+      ].filter(Boolean)),
+      extra ? h('span', { className: 'muted small', text: extra }) : null
+    ].filter(Boolean));
   }
+  const nextSource = node && node.documentPath
+    ? (node.name || node.documentPath) : source;
   return h('li', { className: `tree-branch depth-${depth}` }, [
     h('details', {}, [
       h('summary', {}, [
         h('span', { text: label }),
         h('span', { className: 'muted small', text: ` · ${children.length} 项${meta}` })
       ]),
-      h('ul', {}, children.map((child, childIndex) => renderNode(child, childIndex, depth + 1)))
+      h('ul', {}, children.map((child, childIndex) => renderNode(child, childIndex, depth + 1, nextSource)))
     ])
   ]);
 }

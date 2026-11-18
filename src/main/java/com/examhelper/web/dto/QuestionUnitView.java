@@ -11,7 +11,8 @@ public record QuestionUnitView(
         String fullText,
         String answerText,
         String analysisText,
-        List<QuestionLocation> locations
+        List<QuestionLocation> locations,
+        String documentPath
 ) {
     public QuestionUnitView {
         locations = locations == null ? List.of() : List.copyOf(locations);

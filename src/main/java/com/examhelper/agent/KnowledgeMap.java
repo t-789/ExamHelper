@@ -4,9 +4,11 @@ import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.DocumentRow;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,6 +24,9 @@ public final class KnowledgeMap {
     private static final Pattern CHAPTER_LABEL = Pattern.compile("^第\\s*([一二三四五六七八九十\\d]+)\\s*章");
     private static final Pattern CHAP_NAME = Pattern.compile("(?i)^chap(\\d+)[-_\\s]*(.*)$");
     private static final Pattern LEADING_NUMBER = Pattern.compile("^(\\d{1,2})(?=[^\\d-])");
+    /** 小节编号：3-1 / 3_1 / 3.1 后接空白、中文或结尾，避免把 25-26-2 学期串当成章节。 */
+    private static final Pattern SECTION_NUMBER = Pattern.compile(
+            "^(\\d{1,2})\\s*[-_.]\\s*(\\d{1,2})(?=\\s|[\\u4e00-\\u9fa5]|$)");
 
     public record Chapter(String name, List<DocumentRow> documents, List<ChunkRow> chunks) {
         public int estTokens() {
@@ -53,16 +58,31 @@ public final class KnowledgeMap {
             dirCounts.merge(parentDir(doc.relPath()), 1, Integer::sum);
         }
 
+        List<DocumentRow> usableDocs = new ArrayList<>();
+        for (DocumentRow doc : documents) {
+            if (extractable(doc) && (!lectureOnly || usable(doc))) {
+                usableDocs.add(doc);
+            }
+        }
+        Set<Integer> sectionChapters = new HashSet<>();
+        Map<Integer, String> sectionTitles = new LinkedHashMap<>();
+        for (DocumentRow doc : usableDocs) {
+            String stem = fileNameStem(doc.relPath());
+            int number = chapterNumber(stem);
+            if (sectionNumber(stem) > 0) {
+                sectionChapters.add(number);
+            } else if (number > 0 && !sectionTitles.containsKey(number)) {
+                sectionTitles.put(number, normalizeChapterName(stem));
+            }
+        }
+
         Map<String, List<DocumentRow>> docsByChapter = new LinkedHashMap<>();
         Map<String, List<ChunkRow>> chunksByChapter = new LinkedHashMap<>();
         List<String> order = new ArrayList<>();
         Map<String, String> chapterOfDoc = new LinkedHashMap<>();
 
-        for (DocumentRow doc : documents) {
-            if (!extractable(doc) || (lectureOnly && !usable(doc))) {
-                continue;
-            }
-            String name = normalizeChapterName(chapterName(doc.relPath(), dirCounts, validTotal));
+        for (DocumentRow doc : usableDocs) {
+            String name = displayName(doc, dirCounts, validTotal, sectionChapters, sectionTitles);
             chapterOfDoc.put(doc.id(), name);
             if (!docsByChapter.containsKey(name)) {
                 docsByChapter.put(name, new ArrayList<>());
@@ -81,11 +101,31 @@ public final class KnowledgeMap {
 
         List<Chapter> result = new ArrayList<>();
         for (String name : order) {
+            List<DocumentRow> chapterDocs = new ArrayList<>(docsByChapter.get(name));
             List<ChunkRow> list = chunksByChapter.getOrDefault(name, List.of());
-            if (list.isEmpty()) {
+            if (chapterDocs.stream().noneMatch(d -> sectionNumber(fileNameStem(d.relPath())) > 0)) {
+                if (list.isEmpty()) {
+                    continue;
+                }
+                result.add(new Chapter(name, chapterDocs, list));
                 continue;
             }
-            result.add(new Chapter(name, docsByChapter.get(name), list));
+            chapterDocs.sort(Comparator
+                    .comparingInt((DocumentRow d) -> sectionOrder(fileNameStem(d.relPath())))
+                    .thenComparing(d -> fileNameStem(d.relPath())));
+            Map<String, List<ChunkRow>> byDoc = new LinkedHashMap<>();
+            for (ChunkRow c : list) {
+                byDoc.computeIfAbsent(c.documentId(), k -> new ArrayList<>()).add(c);
+            }
+            List<ChunkRow> ordered = new ArrayList<>();
+            for (DocumentRow doc : chapterDocs) {
+                ordered.addAll(byDoc.getOrDefault(doc.id(), List.of()));
+            }
+            List<ChunkRow> chapterChunks = ordered.size() == list.size() ? ordered : list;
+            if (chapterChunks.isEmpty()) {
+                continue;
+            }
+            result.add(new Chapter(name, chapterDocs, chapterChunks));
         }
         result.sort(Comparator
                 .comparingInt((Chapter c) -> chapterNumber(c.name()) > 0 ? 0 : 1)
@@ -94,6 +134,28 @@ public final class KnowledgeMap {
                     return number > 0 ? number : 0;
                 }));
         return result;
+    }
+
+    /** 小节文件归入同一逻辑章：优先使用同章可用的章标题文件，否则用「第N章」。 */
+    private static String displayName(DocumentRow doc, Map<String, Integer> dirCounts, int validTotal,
+                                      Set<Integer> sectionChapters, Map<Integer, String> sectionTitles) {
+        String stem = fileNameStem(doc.relPath());
+        int number = chapterNumber(stem);
+        if (number > 0 && sectionChapters.contains(number)) {
+            String title = sectionTitles.get(number);
+            return title == null ? chapterLabel(number) : title;
+        }
+        return normalizeChapterName(chapterName(doc.relPath(), dirCounts, validTotal));
+    }
+
+    private static int sectionOrder(String stem) {
+        int section = sectionNumber(stem);
+        return section > 0 ? section : Integer.MAX_VALUE;
+    }
+
+    private static String fileNameStem(String relPath) {
+        String fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+        return fileName.replaceAll("\\.[^.]+$", "");
     }
 
     private static boolean extractable(DocumentRow doc) {
@@ -141,11 +203,24 @@ public final class KnowledgeMap {
         if (chap.matches()) {
             return number(chap.group(1));
         }
+        Matcher section = SECTION_NUMBER.matcher(value);
+        if (section.find()) {
+            return number(section.group(1));
+        }
         Matcher leading = LEADING_NUMBER.matcher(value);
         if (leading.find()) {
             return number(leading.group(1));
         }
         return 0;
+    }
+
+    /** 解析小节号：3-1 引言 → 1；非小节命名返回 0。 */
+    public static int sectionNumber(String name) {
+        if (name == null || name.isBlank()) {
+            return 0;
+        }
+        Matcher section = SECTION_NUMBER.matcher(name.strip());
+        return section.find() ? number(section.group(2)) : 0;
     }
 
     /** 展示用章节名归一：3真空中的静电场-大物D-250324 → 第3章 真空中的静电场。 */
@@ -170,6 +245,10 @@ public final class KnowledgeMap {
         Matcher chap = CHAP_NAME.matcher(value);
         if (chap.matches()) {
             return chap.group(2);
+        }
+        Matcher section = SECTION_NUMBER.matcher(value);
+        if (section.find()) {
+            return value.substring(section.end());
         }
         Matcher leading = LEADING_NUMBER.matcher(value);
         if (leading.find()) {

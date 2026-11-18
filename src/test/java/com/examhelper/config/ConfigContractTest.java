@@ -22,6 +22,9 @@ class ConfigContractTest {
         assertNull(env.getProperty("examhelper.index.task-token-budget", Integer.class));
         assertEquals(3, env.getProperty("examhelper.index.concurrency", Integer.class));
         assertNull(env.getProperty("examhelper.quota.task-token-budget", Integer.class));
+        assertNull(env.getProperty("examhelper.index.max-output-tokens", Integer.class));
+        assertNull(env.getProperty("examhelper.write.max-output-tokens", Integer.class));
+        assertNull(env.getProperty("examhelper.plan.max-chapters", Integer.class));
         assertEquals(2000000,
                 env.getProperty("examhelper.quota.server-daily-token-limit", Long.class));
 
@@ -37,9 +40,13 @@ class ConfigContractTest {
         MockEnvironment env = yamlEnvironment();
         env.setProperty("EXAMHELPER_INDEX_TASK_TOKEN_BUDGET", "777");
         env.setProperty("EXAMHELPER_TASK_TOKEN_BUDGET", "555");
+        env.setProperty("EXAMHELPER_INDEX_MAX_OUTPUT", "64");
+        env.setProperty("EXAMHELPER_WRITE_MAX_OUTPUT", "64");
 
         assertNull(env.getProperty("examhelper.index.task-token-budget", Integer.class));
         assertNull(env.getProperty("examhelper.quota.task-token-budget", Integer.class));
+        assertNull(env.getProperty("examhelper.index.max-output-tokens", Integer.class));
+        assertNull(env.getProperty("examhelper.write.max-output-tokens", Integer.class));
     }
 
     @Test

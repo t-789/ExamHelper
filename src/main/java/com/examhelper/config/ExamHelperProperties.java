@@ -28,6 +28,7 @@ public record ExamHelperProperties(
     ) {
     }
 
+    // maxOutputTokens/maxInputChars/maxChapters/taskTokenBudget 仅兼容旧装配参数，不再用于限额。
     public record Index(int batchSize, int concurrency, String llmEnabled, int maxOutputTokens) {
     }
 

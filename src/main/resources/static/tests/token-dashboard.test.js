@@ -1,10 +1,22 @@
 import { deepEqual, equal } from './assert.js';
 import { niceMax } from '../charts.js';
-import { normalizeGroups, tokenViewState } from '../components/token-dashboard.js';
+import { normalizeGroups, tokenViewState, renderTokenDashboard } from '../components/token-dashboard.js';
+import { textOf } from './fake-dom.js';
 
 export default {
   name: 'token-dashboard',
   tests: [
+    ['章节用量只显示数据表，不保留空白图表', async () => {
+      const host = document.createElement('section');
+      renderTokenDashboard(host, { id: 't1', api: { get: async () => ({
+        promptTokens: 10, completionTokens: 5,
+        byChapter: [{ key: '第一章', promptTokens: 10, completionTokens: 5, calls: 1 }]
+      }) } });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      equal(host.querySelectorAll('svg').length, 0);
+      equal(host.querySelectorAll('table').length, 1);
+      equal(textOf(host).includes('第一章'), true);
+    }],
     ['缓存命中不重复计入总消耗', () => {
       const view = tokenViewState({
         promptTokens: 100,

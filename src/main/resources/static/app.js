@@ -49,7 +49,7 @@ function renderHeader() {
       modeBox.textContent = `在线模式 · ${runtime.modelPro || '已配置'}`;
       modeBox.className = 'mode online';
     } else {
-      modeBox.textContent = '离线模式 · 规则抽取';
+      modeBox.textContent = '模型未配置 · 索引与生成不可用';
       modeBox.className = 'mode offline';
     }
   }

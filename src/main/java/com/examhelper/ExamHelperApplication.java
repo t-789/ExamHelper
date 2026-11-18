@@ -1,5 +1,6 @@
 package com.examhelper;
 
+import com.examhelper.agent.TaskRecoveryService;
 import com.examhelper.index.IndexRecoveryService;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
@@ -18,6 +19,12 @@ public class ExamHelperApplication {
     /** schema v5 迁移完成后执行一次索引恢复；失败即终止启动，不带不一致状态对外服务。 */
     @Bean
     ApplicationRunner indexRecoveryRunner(IndexRecoveryService recoveryService) {
+        return args -> recoveryService.recover();
+    }
+
+    /** 生成任务无进程内执行体时标记明确中断终态，并保留已完成章节产物。 */
+    @Bean
+    ApplicationRunner taskRecoveryRunner(TaskRecoveryService recoveryService) {
         return args -> recoveryService.recover();
     }
 }

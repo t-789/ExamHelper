@@ -9,6 +9,7 @@ import home from './home.test.js';
 import upload from './upload.test.js';
 import indexing from './indexing.test.js';
 import generate from './generate.test.js';
+import generateView from './generate-view.test.js';
 import taskState from './task-state.test.js';
 import guideSanitize from './guide-sanitize.test.js';
 import citations from './citations.test.js';
@@ -39,6 +40,7 @@ const suites = [
   upload,
   indexing,
   generate,
+  generateView,
   taskState,
   guideSanitize,
   citations,

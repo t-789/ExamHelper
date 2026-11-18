@@ -5,7 +5,9 @@ import com.examhelper.billing.QuotaService;
 import com.examhelper.billing.StopReasonArbiter;
 import com.examhelper.config.ExamHelperProperties;
 import com.examhelper.llm.LlmClient;
+import com.examhelper.llm.ModelOutputException;
 
+import com.examhelper.model.DomainEnums.PracticeMode;
 import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
@@ -16,8 +18,9 @@ import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
 import com.examhelper.model.Models.WriterPractice;
 import com.examhelper.index.CourseIndexConsistencyService;
+import com.examhelper.plan.PlanControls;
 import com.examhelper.plan.PlanSpec;
-import com.examhelper.plan.PracticePlanner;
+
 import com.examhelper.plan.ScopeParser;
 import com.examhelper.practice.CrossChapterReuseService;
 import com.examhelper.practice.PracticeGenerationService;
@@ -66,6 +69,23 @@ public class GenerateService {
 
     private static final Logger log = LoggerFactory.getLogger(GenerateService.class);
     private static final Pattern CITATION = Pattern.compile("\\[S(\\d+)]");
+    private static final Pattern H3_BLOCK = Pattern.compile(
+            "(?is)(<h3\\b[^>]*>.*?</h3>)(.*?)(?=<h3\\b|$)");
+    private static final Pattern TOPIC_CONTAINER = Pattern.compile(
+            "(?is)class\\s*=\\s*(\"[^\"]*\\btopic\\b|'[^']*\\btopic\\b)");
+    private static final Pattern TOPIC_OPEN = Pattern.compile(
+            "(?is)<(article|div|section)\\b[^>]*\\bclass\\s*=\\s*"
+                    + "(\"[^\"]*\\btopic\\b[^\"]*\"|'[^']*\\btopic\\b[^']*')[^>]*>");
+    private static final Pattern TOPIC_BLOCK = Pattern.compile(
+            "(?is)<(article|div|section)\\b[^>]*\\bclass\\s*=\\s*"
+                    + "(\"[^\"]*\\btopic\\b[^\"]*\"|'[^']*\\btopic\\b[^']*')[^>]*>.*?</\\1>");
+    private static final Pattern DATA_PRIORITY = Pattern.compile(
+            "(?is)\\bdata-priority\\s*=\\s*(\"([^\"]*)\"|'([^']*)')");
+    private static final java.util.Set<String> VALID_PRIORITIES =
+            java.util.Set.of("必会", "常考", "了解", "查表定位");
+    private static final Pattern BADGE_CLASS = Pattern.compile(
+            "(?is)class\\s*=\\s*(\"badge\\s+(must|often|know|lookup)\""
+                    + "|'badge\\s+(must|often|know|lookup)')");
 
     private final Db db;
     private final LlmClient llm;
@@ -80,6 +100,7 @@ public class GenerateService {
     private final CrossChapterReuseService crossChapterReuse;
     private final PracticeReviewRules practiceReviewRules = new PracticeReviewRules();
     private final java.util.concurrent.ExecutorService executor;
+    private final Set<String> executingTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CourseIndexConsistencyService consistencyService;
@@ -121,6 +142,10 @@ public class GenerateService {
     }
 
     public TaskRow createTask(String courseId, String request) {
+        return createTask(courseId, request, PlanControls.NONE);
+    }
+
+    public TaskRow createTask(String courseId, String request, PlanControls controls) {
         Course course = db.getCourse(courseId);
         if (course == null) {
             throw new IllegalArgumentException("课程不存在");
@@ -138,37 +163,336 @@ public class GenerateService {
             };
             throw new IllegalArgumentException("资料" + state + "，请先在课程页完成索引后再生成复习资料");
         }
-        List<DocumentRow> docs = db.listDocuments(courseId);
-        List<ChunkRow> chunks = db.listChunks(courseId);
-        List<Chapter> chapters = KnowledgeMap.buildReview(docs, chunks);
-        if (chapters.isEmpty()) {
-            throw new IllegalArgumentException("课程还没有可用文本，请先导入资料（支持 pdf/ppt/pptx/doc/docx）");
+        PlanDraft draft = buildDraft(course, request, controls);
+        if (!draft.conflicts().isEmpty()) {
+            throw new ApiException(400, "PLAN_CONFLICT", String.join("；", draft.conflicts()));
         }
-        PlanSpec spec = ScopeParser.parse(request, chapters.size(), props.plan().defaultDepth());
-        List<Chapter> scoped = new ArrayList<>();
-        for (Chapter chapter : chapters) {
-            int number = KnowledgeMap.chapterNumber(chapter.name());
-            if (spec.allChapters() || (number > 0 && spec.includes(number))) {
-                scoped.add(chapter);
-            }
-        }
-        if (scoped.isEmpty()) {
-            scoped = chapters;
-        }
+        PlanSpec spec = draft.spec();
         quotaService.requireMin(db.getCourseOwner(courseId));
         if (!llm.available() && !testFallback()) {
             throw new ApiException(503, "LLM_UNAVAILABLE", "模型服务不可用");
         }
-        String mode = llm.available() ? "llm" : "offline";
-        Plan plan = plan(course, scoped, request, spec);
-
         TaskRow task = new TaskRow(Json.id(), courseId, request, "PENDING", null,
                 db.baselineTokens(courseId), null, System.currentTimeMillis(), 0,
                 null, spec.depth(), spec.needPractice(), Json.write(spec), 0, null);
         db.insertTask(task);
-        db.setTaskPlan(task.id(), planJson(plan, List.of(), spec));
-        executor.submit(() -> run(task.id()));
+        db.setTaskPlan(task.id(), planJson(draft.plan(), List.of(), spec));
+        executingTasks.add(task.id());
+        try {
+            executor.submit(() -> {
+                try { run(task.id()); }
+                finally { executingTasks.remove(task.id()); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            executingTasks.remove(task.id());
+            db.setTaskStatus(task.id(), "FAILED", "生成队列暂不可用，请稍后重试");
+            throw new ApiException(503, "GENERATION_QUEUE_UNAVAILABLE", "生成队列暂不可用，请稍后重试");
+        }
         return task;
+    }
+
+    public boolean isExecuting(String taskId) {
+        return executingTasks.contains(taskId);
+    }
+
+    /** 使用原确认计划续跑，不重新规划，不重算或删除已提交章节。 */
+    public TaskRow retryTask(String taskId) {
+        synchronized (db) {
+            TaskRow task = db.getTask(taskId);
+            if (task == null) throw ApiException.notFound("任务不存在");
+            if (executingTasks.contains(taskId) || "PENDING".equals(task.status())
+                    || "RUNNING".equals(task.status())) {
+                return task; // 重复点击/请求重发不创建第二个执行体
+            }
+            if (!Set.of("FAILED", "PARTIAL").contains(task.status())) {
+                throw ApiException.conflict("TASK_NOT_RETRYABLE", "已完成任务无需重试");
+            }
+            String json = db.getTaskPlan(taskId);
+            if (json == null || json.isBlank()) {
+                throw ApiException.conflict("TASK_PLAN_UNAVAILABLE", "原任务缺少生成计划，请新建任务");
+            }
+            Plan plan;
+            try {
+                plan = parsePlan(json);
+                if (plan.chapters().isEmpty()) throw new IllegalArgumentException();
+            } catch (Exception e) {
+                throw ApiException.conflict("TASK_PLAN_UNAVAILABLE", "原任务计划无效，请新建任务");
+            }
+            if (consistencyService != null) consistencyService.requireCanGenerate(task.courseId());
+            var indexJob = db.currentIndexJob(task.courseId());
+            if (indexJob == null || !"DONE".equals(indexJob.status())) {
+                throw ApiException.conflict("INDEX_REBUILD_REQUIRED", "请先完成课程索引后再继续生成");
+            }
+            List<SectionRow> saved = db.listSections(taskId);
+            Set<Integer> savedIndices = new HashSet<>();
+            for (SectionRow section : saved) {
+                if (section.idx() < 0 || section.idx() >= plan.chapters().size()
+                        || !savedIndices.add(section.idx())
+                        || !section.chapter().equals(plan.chapters().get(section.idx()).chapter())) {
+                    throw ApiException.conflict("TASK_PLAN_UNAVAILABLE", "已保存章节与原计划不一致，请新建任务");
+                }
+            }
+            boolean remaining = saved.size() < plan.chapters().size();
+            for (PlanChapter chapter : plan.chapters()) {
+                if (chapter.chunkIds().isEmpty()) {
+                    throw ApiException.conflict("TASK_MATERIALS_CHANGED", "原任务资料不可用，请新建任务");
+                }
+                for (String chunkId : chapter.chunkIds()) {
+                    ChunkRow chunk = db.getChunk(chunkId);
+                    DocumentRow doc = chunk == null ? null : db.getDocument(chunk.documentId());
+                    if (chunk == null || !task.courseId().equals(chunk.courseId())
+                            || doc == null || !"OK".equals(doc.status())
+                            || (doc.role() != null && !doc.role().isBlank()
+                                && !"LECTURE".equals(doc.role()))) {
+                        throw ApiException.conflict("TASK_MATERIALS_CHANGED",
+                                "原任务引用的资料已变化，请新建任务");
+                    }
+                }
+            }
+            if (remaining) {
+                quotaService.requireMin(db.getCourseOwner(task.courseId()));
+                if (!llm.available() && !testFallback()) {
+                    throw new ApiException(503, "LLM_UNAVAILABLE", "模型服务不可用");
+                }
+            }
+            if (!db.resumeTask(taskId)) {
+                throw ApiException.conflict("TASK_NOT_RETRYABLE", "任务状态已变化，请刷新后重试");
+            }
+            executingTasks.add(taskId);
+            try {
+                executor.submit(() -> {
+                    try { run(taskId); }
+                    finally { executingTasks.remove(taskId); }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                executingTasks.remove(taskId);
+                db.setTaskStatus(taskId, "FAILED", "生成队列暂不可用，请稍后继续生成");
+                db.setTaskErrorCode(taskId, "GENERATION_QUEUE_UNAVAILABLE");
+                throw new ApiException(503, "GENERATION_QUEUE_UNAVAILABLE", "生成队列暂不可用");
+            }
+            db.insertTaskEvent(taskId, "RETRY", "OK", "TASK_RESUMED", 0);
+            return db.getTask(taskId);
+        }
+    }
+
+    /** 生成页计划预览与任务创建共用同一份计划，预览不落库、不扣额度、不调用模型。 */
+    public Map<String, Object> previewPlan(String courseId, String request, PlanControls controls) {
+        Course course = db.getCourse(courseId);
+        if (course == null) {
+            throw new IllegalArgumentException("课程不存在");
+        }
+        PlanDraft draft = buildDraft(course, request, controls);
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("depth", draft.spec().depth());
+        resp.put("allChapters", draft.spec().allChapters());
+        resp.put("practiceTotal", draft.plan().chapters().stream()
+                .mapToInt(PlanChapter::practiceCount).sum());
+        resp.put("chapters", draft.plan().chapters().stream().map(chapter -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("chapter", chapter.chapter());
+            item.put("chunkCount", chapter.chunkIds().size());
+            item.put("estTokens", chapter.estTokens());
+            item.put("depth", chapter.depth());
+            item.put("practiceCount", chapter.practiceCount());
+            return item;
+        }).toList());
+        resp.put("missing", draft.missing());
+        resp.put("conflicts", draft.conflicts());
+        return resp;
+    }
+
+    /** 生成页章节目录：与执行目录一致，只含教学资料（不含试卷/作业）。 */
+    public List<Map<String, Object>> reviewChapters(String courseId) {
+        Course course = db.getCourse(courseId);
+        if (course == null) {
+            throw new IllegalArgumentException("课程不存在");
+        }
+        List<Chapter> chapters = KnowledgeMap.buildReview(db.listDocuments(courseId),
+                db.listChunks(courseId));
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Chapter chapter : chapters) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", chapter.name());
+            item.put("documents", chapter.documents().size());
+            item.put("chunks", chapter.chunks().size());
+            item.put("estTokens", chapter.estTokens());
+            item.put("files", chapter.documents().stream().map(DocumentRow::relPath).toList());
+            item.put("chapterNumber", KnowledgeMap.chapterNumber(chapter.name()));
+            result.add(item);
+        }
+        return result;
+    }
+
+    private record PlanDraft(Course course, PlanSpec spec, List<Chapter> chapters, Plan plan,
+                             List<Map<String, Object>> missing, List<String> conflicts) {
+    }
+
+    private PlanDraft buildDraft(Course course, String request, PlanControls controls) {
+        List<DocumentRow> docs = db.listDocuments(course.id());
+        List<ChunkRow> chunks = db.listChunks(course.id());
+        List<Chapter> chapters = KnowledgeMap.buildReview(docs, chunks);
+        if (chapters.isEmpty()) {
+            throw new IllegalArgumentException("课程还没有可用文本，请先导入资料（支持 pdf/ppt/pptx/doc/docx）");
+        }
+        PlanSpec base = ScopeParser.parse(request, chapters.size(), props.plan().defaultDepth());
+        List<Chapter> scoped = selectChapters(chapters, controls, base);
+        Set<Integer> scopedNumbers = scoped.stream()
+                .map(chapter -> KnowledgeMap.chapterNumber(chapter.name()))
+                .filter(number -> number > 0)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        boolean allSelected = scoped.size() == chapters.size();
+        PlanSpec spec = mergeSpec(base, controls, scopedNumbers, allSelected);
+        if ("LOOKUP".equals(course.type()) && spec.needPractice()) {
+            throw new ApiException(400, "LOOKUP_NO_PRACTICE",
+                    "开卷查阅课不配练习题；请将题量设为 0，或改选其他课程类型");
+        }
+        List<String> conflicts = planConflicts(base, controls, scoped, chapters);
+        Plan plan = plan(course, scoped, request, spec);
+        return new PlanDraft(course, spec, scoped, plan, missingMaterials(docs), conflicts);
+    }
+
+    private static List<Chapter> selectChapters(List<Chapter> chapters, PlanControls controls,
+                                                PlanSpec base) {
+        if (controls == null || !controls.chaptersExplicit()) {
+            List<Chapter> scoped = new ArrayList<>();
+            for (Chapter chapter : chapters) {
+                int number = KnowledgeMap.chapterNumber(chapter.name());
+                if (base.allChapters() || (number > 0 && base.includes(number))) {
+                    scoped.add(chapter);
+                }
+            }
+            if (scoped.isEmpty()) {
+                throw new ApiException(400, "RANGE_NOT_MATCHED", rangeMessage(chapters));
+            }
+            return scoped;
+        }
+        if (controls.emptyChapterSelection()) {
+            throw new ApiException(400, "EMPTY_CHAPTER_SELECTION", "请至少选择一个章节");
+        }
+        if (controls.hasChapterSelection()) {
+            Set<String> names = new java.util.LinkedHashSet<>(controls.chapterNames());
+            Set<String> available = chapters.stream().map(Chapter::name).collect(Collectors.toSet());
+            List<String> unknown = names.stream().filter(name -> !available.contains(name)).toList();
+            if (!unknown.isEmpty()) {
+                throw new ApiException(400, "RANGE_NOT_MATCHED",
+                        "未找到所选章节：" + String.join("、", unknown) + "；请刷新章节列表后重试");
+            }
+            return chapters.stream().filter(chapter -> names.contains(chapter.name())).toList();
+        }
+        Set<Integer> numbers = new java.util.LinkedHashSet<>(controls.chapterIndexes());
+        Set<Integer> available = chapters.stream()
+                .map(chapter -> KnowledgeMap.chapterNumber(chapter.name()))
+                .filter(number -> number > 0).collect(Collectors.toSet());
+        List<Integer> unknown = numbers.stream().filter(number -> !available.contains(number)).toList();
+        if (!unknown.isEmpty()) {
+            throw new ApiException(400, "RANGE_NOT_MATCHED",
+                    "未找到所选章节：" + unknown + "；请刷新章节列表后重试");
+        }
+        return chapters.stream()
+                .filter(chapter -> numbers.contains(KnowledgeMap.chapterNumber(chapter.name())))
+                .toList();
+    }
+
+    /** 补充说明与控件冲突时只提示，由用户在提交前修正；执行不会静默覆盖控件。 */
+    private static List<String> planConflicts(PlanSpec base, PlanControls controls,
+                                              List<Chapter> scoped, List<Chapter> all) {
+        List<String> conflicts = new ArrayList<>();
+        if (controls == null || !controls.chaptersExplicit()) {
+            return conflicts;
+        }
+        Set<Integer> requested = base.chapterIndexes();
+        if (requested != null && !requested.isEmpty()) {
+            if (scoped.size() == all.size()) {
+                conflicts.add("补充说明指定了范围，但章节控件选择了全部章节；请调整控件或修改补充说明");
+            } else {
+                Set<Integer> selected = scoped.stream()
+                        .map(chapter -> KnowledgeMap.chapterNumber(chapter.name()))
+                        .filter(number -> number > 0).collect(Collectors.toSet());
+                if (!selected.isEmpty() && !selected.equals(requested)) {
+                    conflicts.add("补充说明中的章节范围与控件选择不一致；请修改补充说明或重新选择章节");
+                }
+            }
+        }
+        if (controls.practiceTotal() != null && base.practiceTarget() != null
+                && base.practiceMode() == PracticeMode.EXACT
+                && controls.practiceTotal().longValue() != base.practiceTarget()) {
+            conflicts.add("补充说明中的题量（" + base.practiceTarget() + "）与控件题量（"
+                    + controls.practiceTotal() + "）不一致；请修改其中一处");
+        }
+        return conflicts;
+    }
+
+    /** 兼容旧调用：没有章节名时按已给出的章号合并。 */
+    static PlanSpec mergeSpec(PlanSpec base, PlanControls controls) {
+        Set<Integer> numbers;
+        if (controls == null || !controls.chaptersExplicit()) {
+            numbers = base.chapterIndexes();
+        } else {
+            numbers = controls.chapterIndexes() == null ? Set.of() : Set.copyOf(controls.chapterIndexes());
+        }
+        return mergeSpec(base, controls, numbers, false);
+    }
+
+    static PlanSpec mergeSpec(PlanSpec base, PlanControls controls, Set<Integer> selectedNumbers,
+                              boolean allSelected) {
+        if (controls == null || controls.isEmpty()) {
+            return base;
+        }
+        Set<Integer> chapters = controls.chaptersExplicit()
+                ? (allSelected ? Set.of()
+                : Set.copyOf(selectedNumbers == null ? Set.of() : selectedNumbers))
+                : base.chapterIndexes();
+        boolean depthProvided = controls.depth() != null && !controls.depth().isBlank();
+        String depth = depthProvided ? controls.depth().strip() : base.depth();
+        if (!"brief".equals(depth) && !"standard".equals(depth) && !"deep".equals(depth)) {
+            throw new ApiException(400, "INVALID_DEPTH", "深度只能是 brief、standard 或 deep");
+        }
+        // 统一深度与逐章 detail 互斥：控件给出深度后，旧的自然语言 detail 不得覆盖它
+        Set<Integer> detail = depthProvided ? Set.of() : base.detailIndexes();
+        if (controls.practiceTotal() == null) {
+            return new PlanSpec(chapters, detail, depth, base.practiceTotal(),
+                    base.practicePerChapter(), base.formulaOnly(), base.raw(), base.practiceMode(),
+                    base.practiceTarget(), base.practiceMinimum(), base.practiceMaximum(),
+                    base.practicePerChapterScope());
+        }
+        int total = controls.practiceTotal();
+        if (total < 0) {
+            throw new ApiException(400, "INVALID_PRACTICE_COUNT", "题量不能为负数");
+        }
+        if (total == 0) {
+            return new PlanSpec(chapters, detail, depth, 0, 0, base.formulaOnly(), base.raw(),
+                    PracticeMode.NONE, null, 0L, null, false);
+        }
+        // 明确题量优先于自然语言中的「只看公式」
+        return new PlanSpec(chapters, detail, depth, total, 0, false, base.raw(),
+                PracticeMode.EXACT, (long) total, (long) total, null, false);
+    }
+
+    private static String rangeMessage(List<Chapter> chapters) {
+        String available = chapters.stream().limit(8).map(Chapter::name)
+                .collect(Collectors.joining("、"));
+        return "未找到所选章节的可用资料。当前可选章节：" + available
+                + (chapters.size() > 8 ? " 等" : "") + "；请调整章节选择后重试。";
+    }
+
+    private static List<Map<String, Object>> missingMaterials(List<DocumentRow> docs) {
+        List<Map<String, Object>> missing = new ArrayList<>();
+        for (DocumentRow doc : docs) {
+            String status = doc.status();
+            if (status == null || "OK".equals(status) || "SKIPPED".equals(status)) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("relPath", doc.relPath());
+            item.put("status", status);
+            item.put("reason", switch (status) {
+                case "LOW_TEXT" -> "可用文本过少";
+                case "ERROR" -> "解析失败";
+                default -> status;
+            });
+            missing.add(item);
+        }
+        return missing;
     }
 
     // ---------------- Planner ----------------
@@ -182,7 +506,8 @@ public class GenerateService {
             String depth = chapterDepth(spec, chapter.name());
             int budget = budgetFor(course, depth);
             int maxChunks = maxChunksForDepth(baseChunks, depth);
-            Retriever.Result picked = Retriever.select(chapter.chunks(), keywords, budget, maxChunks);
+            Retriever.Result picked = Retriever.selectWithSectionCoverage(chapter.chunks(), keywords,
+                    budget, maxChunks);
             Map<String, String> citations = CitationMap.of(picked.chunks()).asMap();
             result.add(new PlanChapter(chapter.name(), picked.chunkIds(), picked.estTokens(),
                     citations, depth, practiceByChapter.getOrDefault(chapter.name(), 0)));
@@ -302,6 +627,86 @@ public class GenerateService {
         return new Plan(root.path("mode").asText("offline"), chapters);
     }
 
+    /** 执行阶段只消费任务创建时确认的计划，不再重新解释原始请求。 */
+    private static PlanSpec parseSpec(TaskRow task, Plan plan) {
+        String json = task.scopeJson();
+        if (json != null && !json.isBlank()) {
+            try {
+                JsonNode root = Json.MAPPER.readTree(json);
+                String depth = root.path("depth").asText(
+                        task.depth() == null ? "standard" : task.depth());
+                PracticeMode mode = PracticeMode.valueOf(root.path("practiceMode").asText("NONE"));
+                Long minimum = root.path("practiceMinimum").isMissingNode()
+                        || root.path("practiceMinimum").isNull()
+                        ? 0L : root.path("practiceMinimum").asLong(0L);
+                return new PlanSpec(intSet(root.path("chapterIndexes")),
+                        intSet(root.path("detailIndexes")), depth,
+                        root.path("practiceTotal").asInt(0),
+                        root.path("practicePerChapter").asInt(0),
+                        root.path("formulaOnly").asBoolean(false),
+                        root.path("raw").asText(task.request()), mode,
+                        nullableLong(root.path("practiceTarget")), minimum,
+                        nullableLong(root.path("practiceMaximum")),
+                        root.path("practicePerChapterScope").asBoolean(false));
+            } catch (Exception ignored) {
+                // 历史任务的 scope_json 不可读时退回自然语言解析
+            }
+        }
+        return ScopeParser.parse(task.request(), plan.chapters().size(),
+                task.depth() == null ? "standard" : task.depth());
+    }
+
+    private static Set<Integer> intSet(JsonNode node) {
+        Set<Integer> values = new java.util.LinkedHashSet<>();
+        if (node != null && node.isArray()) {
+            node.forEach(item -> {
+                int value = item.asInt(0);
+                if (value > 0) {
+                    values.add(value);
+                }
+            });
+        }
+        return values;
+    }
+
+    private static Long nullableLong(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        return node.asLong();
+    }
+
+    /** Writer 只看到确认后的范围与题量，原始自然语言降为补充偏好。 */
+    static String effectiveRequest(PlanSpec spec, List<String> chapterNames, String raw) {
+        if (spec == null) {
+            return raw == null ? "" : raw.strip();
+        }
+        StringBuilder text = new StringBuilder();
+        List<String> names = chapterNames == null ? List.of() : chapterNames;
+        if (!names.isEmpty()) {
+            text.append("本次只生成以下章节：").append(String.join("、", names)).append("。\n");
+        }
+        text.append("内容深度：").append(switch (spec.depth()) {
+            case "brief" -> "速览";
+            case "deep" -> "详解";
+            default -> "标准";
+        }).append("。\n");
+        if (spec.formulaOnly()) {
+            text.append("本次只整理公式。\n");
+        } else if (spec.practiceMode() == PracticeMode.EXACT
+                && spec.practicePerChapter() > 0) {
+            text.append("每章练习题：").append(spec.practicePerChapter()).append(" 道。\n");
+        } else if (spec.practiceMode() == PracticeMode.EXACT && spec.practiceTarget() != null) {
+            text.append("练习题总题量：").append(spec.practiceTarget()).append(" 道。\n");
+        } else {
+            text.append("本次不配练习题。\n");
+        }
+        if (raw != null && !raw.isBlank()) {
+            text.append("内容偏好（不得改变上述范围与题量）：").append(raw.strip());
+        }
+        return text.toString().strip();
+    }
+
     // ---------------- 执行 ----------------
 
     private void run(String taskId) {
@@ -314,11 +719,9 @@ public class GenerateService {
             Course course = db.getCourse(task.courseId());
             String ownerId = db.getCourseOwner(task.courseId());
             Plan plan = parsePlan(db.getTaskPlan(taskId));
-            PlanSpec spec = ScopeParser.parse(task.request(), plan.chapters().size(),
-                    task.depth() == null ? props.plan().defaultDepth() : task.depth());
-            Map<String, PracticeRequirement> requirements = new PracticePlanner().plan(spec,
-                    plan.chapters().stream().map(PlanChapter::chapter).toList(),
-                    number -> spec.detailIndexes() != null && spec.detailIndexes().contains(number));
+            PlanSpec spec = parseSpec(task, plan);
+            String executeRequest = effectiveRequest(spec,
+                    plan.chapters().stream().map(PlanChapter::chapter).toList(), task.request());
             boolean practiceAllowed = !"LOOKUP".equals(course.type()) && !spec.formulaOnly();
             Map<String, DocumentRow> docs = new HashMap<>();
             db.listDocuments(task.courseId()).forEach(d -> docs.put(d.id(), d));
@@ -330,8 +733,28 @@ public class GenerateService {
             int maxRewrite = props.review() == null ? 0 : Math.max(0, props.review().maxRewrite());
             boolean partial = false;
             String stopReason = null;
+            Map<Integer, SectionRow> saved = db.listSections(taskId).stream()
+                    .collect(Collectors.toMap(SectionRow::idx, s -> s));
 
             for (int i = 0; i < plan.chapters().size(); i++) {
+                SectionRow previous = saved.get(i);
+                if (previous != null) {
+                    // 重建跨章记忆，只读已提交内容；已交付题目与槽位映射继续使用原任务数据。
+                    SectionMemory restored;
+                    try {
+                        restored = Json.read(previous.memory(), SectionMemory.class);
+                        if (restored == null || restored.concepts() == null || restored.formulas() == null
+                                || restored.traps() == null || restored.carryForward() == null) {
+                            throw new IllegalArgumentException("旧摘要结构不完整");
+                        }
+                    } catch (Exception e) {
+                        restored = MemoryCompressor.compress(previous.chapter(), previous.html(),
+                                previous.memory(), citedSlots(previous.html()));
+                    }
+                    memories.add(restored);
+                    if (previous.inputTokens() > 0) llmSections++;
+                    continue;
+                }
                 String candidate = taskStopCandidate(taskId, ownerId);
                 if (candidate != null) {
                     partial = true;
@@ -345,20 +768,27 @@ public class GenerateService {
                 if (chunks.isEmpty()) {
                     continue;
                 }
-                PracticeRequirement requirement = practiceAllowed
-                        ? requirements.getOrDefault(cp.chapter(), PracticeRequirement.none())
+                PracticeRequirement requirement = practiceAllowed && cp.practiceCount() > 0
+                        ? spec.requirementFor(cp.practiceCount())
                         : PracticeRequirement.none();
                 PracticeGenerationService.Pack pack = practiceGeneration.pack(task.courseId(),
                         cp.chapter(), requirement, taskId);
                 CitationMap citations = CitationMap.ofMap(cp.citations());
                 String crossMemory = MemoryCompressor.render(memories, 1600);
-                PromptBuilder.Prompt prompt = promptBuilder.build(course, task.request(),
+                PromptBuilder.Prompt prompt = promptBuilder.build(course, executeRequest,
                         cp.chapter(), cp.depth() == null ? "standard" : cp.depth(),
                         requirement, false, chunks, docs, citations, crossMemory,
                         "LOOKUP".equals(course.type()), pack.materials());
 
                 WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
                         citations, warnings);
+                if (out == null) {
+                    partial = true;
+                    stopReason = taskStopCandidate(taskId, ownerId);
+                    warnings.add(stopWarning(stopReason));
+                    recordStopEvent(taskId, stopReason);
+                    break;
+                }
                 if (out.inputTokens() > 0) {
                     llmSections++;
                 }
@@ -373,7 +803,7 @@ public class GenerateService {
                         firstFindings);
 
                 boolean rewritten = false;
-                if (hasFatal(firstFindings) && maxRewrite > 0) {
+                if (hasFatal(firstFindings) && rewriteCount < maxRewrite) {
                     rewriteCount++;
                     db.setTaskRewriteCount(taskId, rewriteCount);
                     WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(), prompt,
@@ -388,10 +818,15 @@ public class GenerateService {
                         resolveDisappeared(firstRows, after);
                         persistNew(taskId, cp.chapter(), after, firstRows);
                         long remaining = after.stream().filter(ReviewFinding::fatal).count();
-                        warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，已自动重写一次"
+                        warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，已自动重写"
+                                + "（任务累计 " + rewriteCount + "/" + maxRewrite + " 次）"
                                 + (remaining > 0 ? "，仍有 " + remaining + " 项未解决" : "，已修复"));
                         db.insertTaskEvent(taskId, "REVIEW", "OK", "REWRITTEN", 0);
                     }
+                } else if (hasFatal(firstFindings)) {
+                    warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，但任务重写上限（"
+                            + maxRewrite + " 次）已用尽或未开启，仅保留质检标记");
+                    db.insertTaskEvent(taskId, "REVIEW", "WARN", "REWRITE_LIMIT_REACHED", 0);
                 }
 
                 List<WriterPractice> delivered = new ArrayList<>(out.practices());
@@ -462,6 +897,12 @@ public class GenerateService {
                                 items));
                 db.markSectionReview(taskId, i, rewritten);
                 memories.add(memory);
+                try {
+                    writeGuide(task, course, plan, docs);
+                } catch (Exception e) {
+                    warnings.add("章节「" + cp.chapter() + "」已生成，但指南暂未更新："
+                            + abbreviate(e.getMessage()));
+                }
             }
 
             if (!partial) {
@@ -474,15 +915,11 @@ public class GenerateService {
                 }
             }
 
-            String html = assembler.assemble(course, task, db.listSections(taskId), docs, plan.chapters());
-            Path out = Path.of(props.dataDir(), "output", taskId + ".html");
-            Files.createDirectories(out.getParent());
-            Files.writeString(out, html);
+            writeGuide(task, course, plan, docs);
 
             Plan finalPlan = new Plan(llmSections > 0 ? "llm" : "offline", plan.chapters());
-            db.setTaskOutput(taskId, out.toString());
-            PlanSpec finalSpec = ScopeParser.parse(task.request(), plan.chapters().size(),
-                    task.depth() == null ? props.plan().defaultDepth() : task.depth());
+
+            PlanSpec finalSpec = spec;
             db.setTaskPlan(taskId, planJson(finalPlan, warnings, finalSpec));
             int tokensUsed = db.totalTokens(taskId).total();
             db.setTaskTokensUsed(taskId, tokensUsed);
@@ -494,13 +931,56 @@ public class GenerateService {
         } catch (Exception e) {
             String errorCode = e instanceof com.examhelper.llm.ModelLimitException limit
                     ? limit.errorCode()
+                    : (e instanceof ModelOutputException ? "MODEL_OUTPUT_INVALID"
                     : (e instanceof com.examhelper.llm.LlmUnavailableException
-                    ? "LLM_UNAVAILABLE" : "TASK_FAILED");
+                    ? "LLM_UNAVAILABLE" : "TASK_FAILED"));
             log.error("生成任务失败 {} code={}", taskId, errorCode, e);
-            db.finishTask(taskId, "FAILED",
-                    e.getMessage() == null ? e.toString() : e.getMessage(), null,
+            writeGuideIfAny(taskId);
+            String failureMessage = e.getMessage() == null ? e.toString() : e.getMessage();
+            if ("MODEL_OUTPUT_LIMIT".equals(errorCode)) {
+                failureMessage = "模型服务截断了输出；应用未设置单次输出 token 上限。请缩小生成范围、降低深度或更换模型后重试。已完成章节仍可阅读。";
+            } else if ("MODEL_CONTEXT_EXCEEDED".equals(errorCode)) {
+                failureMessage = "单次材料超过模型上下文上限；请缩小章节范围或降低深度后重试。已完成章节仍可阅读。";
+            }
+            db.finishTask(taskId, "FAILED", failureMessage, null,
                     db.totalTokens(taskId).total(), System.currentTimeMillis());
             db.setTaskErrorCode(taskId, errorCode);
+        }
+    }
+
+    private void writeGuide(TaskRow task, Course course, Plan plan,
+                            Map<String, DocumentRow> docs) throws Exception {
+        String html = assembler.assemble(course, task, db.listSections(task.id()), docs,
+                plan.chapters());
+        Path out = Path.of(props.dataDir(), "output", task.id() + ".html");
+        Files.createDirectories(out.getParent());
+        Files.writeString(out, html);
+        db.setTaskOutput(task.id(), out.toString());
+    }
+
+    /** 启动恢复或异常终止：把已落库章节重新组装，保留可读产物。 */
+    public void flushGuide(String taskId) {
+        writeGuideIfAny(taskId);
+    }
+
+    private void writeGuideIfAny(String taskId) {
+        try {
+            TaskRow task = db.getTask(taskId);
+            if (task == null || db.listSections(taskId).isEmpty()) {
+                return;
+            }
+            Course course = db.getCourse(task.courseId());
+            if (course == null) {
+                return;
+            }
+            String planJson = db.getTaskPlan(taskId);
+            Plan plan = planJson == null || planJson.isBlank()
+                    ? new Plan("offline", List.of()) : parsePlan(planJson);
+            Map<String, DocumentRow> docs = new LinkedHashMap<>();
+            db.listDocuments(task.courseId()).forEach(doc -> docs.put(doc.id(), doc));
+            writeGuide(task, course, plan, docs);
+        } catch (Exception e) {
+            log.warn("保留已完成章节产物失败 task={}: {}", taskId, e.toString());
         }
     }
 
@@ -571,6 +1051,8 @@ public class GenerateService {
                     props.review().contextChars(), severeRules());
             db.insertTaskEvent(taskId, "REVIEW", "OK", "LLM_REVIEWED", 0);
             return findings;
+        } catch (com.examhelper.llm.ModelLimitException e) {
+            throw e;
         } catch (Exception e) {
             if (testFallback()) {
                 log.warn("章节「{}」测试桩复核失败，跳过复核：{}", chapter, e.toString());
@@ -671,11 +1153,7 @@ public class GenerateService {
                                Map<String, DocumentRow> docs, CitationMap citations,
                                List<String> warnings) {
         if (llm.available()) {
-            LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
-                    prompt.system(), prompt.user(), true, props.write().maxOutputTokens());
-            WriterOutput parsed = parseWriter(result.content());
-            return new WriterOutput(sanitize(parsed.html()), parsed.memory(), parsed.citations(),
-                    parsed.practices(), result.promptTokens(), result.completionTokens());
+            return writeStructured(ownerId, task, chapter, prompt.system(), prompt.user(), warnings);
         }
         if (testFallback()) {
             return offline(chapter, chunks, docs, citations);
@@ -696,11 +1174,10 @@ public class GenerateService {
             }
         }
         try {
-            LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
-                    prompt.system(), prompt.user() + fix, true, props.write().maxOutputTokens());
-            WriterOutput parsed = parseWriter(result.content());
-            return new WriterOutput(sanitize(parsed.html()), parsed.memory(), parsed.citations(),
-                    parsed.practices(), result.promptTokens(), result.completionTokens());
+            return writeStructured(ownerId, task, chapter, prompt.system(), prompt.user() + fix,
+                    warnings);
+        } catch (ModelOutputException | com.examhelper.llm.ModelLimitException e) {
+            throw e;
         } catch (Exception e) {
             if (testFallback()) {
                 log.warn("章节「{}」测试桩重写失败，保留首版：{}", chapter, e.toString());
@@ -709,6 +1186,50 @@ public class GenerateService {
             }
             throw new com.examhelper.llm.LlmUnavailableException("重写模型不可用", e);
         }
+    }
+
+    /** 仅输出格式问题允许修正一次；不重复截断/网络失败，不把非法转义宽松解析成损坏公式。 */
+    private WriterOutput writeStructured(String ownerId, TaskRow task, String chapter,
+                                          String system, String user, List<String> warnings) {
+        int inputTokens = 0;
+        int outputTokens = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0 && taskStopCandidate(task.id(), ownerId) != null) {
+                return null;
+            }
+            String correction = attempt == 0 ? "" : """
+
+
+                    【JSON 格式修正】上一次返回的章节无法解析。请根据本章材料重新输出完整、合法的 JSON 对象，
+                    保持原定章节范围与题量，包含 html、memory、citations、practices；不要输出解释或代码围栏。
+                    严格遵守系统提示中的公式 JSON 示例：LaTeX 的每个反斜杠在 JSON 字符串中必须写成两个反斜杠，
+                    包括公式定界符和 frac、beta、theta 等命令；HTML 属性双引号必须转义，字符串换行必须转义。
+                    """;
+            // 调用异常不属于格式错误，由原有 HTTP 重试/任务错误逻辑处理。
+            LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
+                    system, user + correction, true);
+            inputTokens += result.promptTokens();
+            outputTokens += result.completionTokens();
+            WriterOutput parsed;
+            try {
+                parsed = parseWriter(result.content());
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                if (attempt > 0) {
+                    throw new ModelOutputException(e);
+                }
+                // 不记录完整模型输出或解析器上下文，避免把资料正文写入日志。
+                log.warn("章节「{}」Writer 输出格式异常，将修正一次", chapter);
+                db.insertTaskEvent(task.id(), "WRITE", "WARN", "WRITER_FORMAT_REPAIR", 0);
+                continue;
+            }
+            if (attempt > 0) {
+                warnings.add("章节「" + chapter + "」输出格式异常，已自动修正一次");
+                db.insertTaskEvent(task.id(), "WRITE", "OK", "WRITER_FORMAT_REPAIRED", 0);
+            }
+            return new WriterOutput(normalizeTopics(sanitize(parsed.html())), parsed.memory(),
+                    parsed.citations(), parsed.practices(), inputTokens, outputTokens);
+        }
+        throw new IllegalStateException("Writer 格式修正循环异常");
     }
 
     private WriterOutput parseWriter(String content) {
@@ -883,6 +1404,134 @@ public class GenerateService {
         out = out.replaceAll("(?i)javascript:", "");
         out = out.replaceAll("(?i)https?://", "");
         return out;
+    }
+
+    /**
+     * 统一产物契约：模型只被要求输出 h3 + badge，前端筛选依赖 .topic + data-priority。
+     * 由程序为每个知识点补齐容器，离线样例与真实模型产物共用同一结构。
+     */
+    static String normalizeTopics(String html) {
+        if (html == null || html.isBlank()) {
+            return html == null ? "" : html;
+        }
+        String filled = fillTopicPriorities(html);
+        if (!filled.contains("<h3")) {
+            return filled;
+        }
+        Matcher matcher = H3_BLOCK.matcher(filled);
+        List<int[]> covered = new ArrayList<>();
+        Matcher topic = TOPIC_BLOCK.matcher(filled);
+        while (topic.find()) {
+            covered.add(new int[]{topic.start(), topic.end()});
+        }
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        boolean changed = false;
+        while (matcher.find()) {
+            if (inside(covered, matcher.start())) {
+                continue;
+            }
+            String block = matcher.group(1) + matcher.group(2);
+            if (TOPIC_CONTAINER.matcher(block).find()) {
+                continue;
+            }
+            out.append(filled, last, matcher.start());
+            out.append("<article class=\"topic\" data-priority=\"")
+                    .append(priorityOf(block)).append("\">\n")
+                    .append(matcher.group(1)).append(matcher.group(2))
+                    .append("</article>\n");
+            last = matcher.end();
+            changed = true;
+        }
+        if (!changed) {
+            return filled;
+        }
+        out.append(filled, last, filled.length());
+        return out.toString();
+    }
+
+    /** 已有 topic 容器但缺 data-priority 或值非法时补齐；不能把「有容器」当成已规范化。 */
+    private static String fillTopicPriorities(String html) {
+        Matcher open = TOPIC_OPEN.matcher(html);
+        List<Integer> starts = new ArrayList<>();
+        List<Integer> ends = new ArrayList<>();
+        List<String> tags = new ArrayList<>();
+        while (open.find()) {
+            starts.add(open.start());
+            ends.add(open.end());
+            tags.add(open.group(0));
+        }
+        if (starts.isEmpty()) {
+            return html;
+        }
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        boolean changed = false;
+        for (int i = 0; i < starts.size(); i++) {
+            int start = starts.get(i);
+            int end = ends.get(i);
+            String tag = tags.get(i);
+            int contentEnd = i + 1 < starts.size() ? starts.get(i + 1) : html.length();
+            String priority = priorityOf(tag + html.substring(end, contentEnd));
+            Matcher data = DATA_PRIORITY.matcher(tag);
+            if (data.find()) {
+                String value = data.group(2) != null ? data.group(2) : data.group(3);
+                if (VALID_PRIORITIES.contains(value == null ? "" : value.strip())) {
+                    continue;
+                }
+                out.append(html, last, start)
+                        .append(tag, 0, data.start())
+                        .append("data-priority=\"").append(priority).append("\"")
+                        .append(tag.substring(data.end()));
+                last = end;
+                changed = true;
+                continue;
+            }
+            int gt = tag.lastIndexOf('>');
+            String head = tag.substring(0, gt);
+            boolean selfClosing = head.endsWith("/");
+            if (selfClosing) {
+                head = head.substring(0, head.length() - 1);
+            }
+            out.append(html, last, start).append(head)
+                    .append(" data-priority=\"").append(priority).append("\"")
+                    .append(selfClosing ? "/>" : ">");
+            last = end;
+            changed = true;
+        }
+        if (!changed) {
+            return html;
+        }
+        out.append(html, last, html.length());
+        return out.toString();
+    }
+
+    private static boolean inside(List<int[]> ranges, int index) {
+        for (int[] range : ranges) {
+            if (index >= range[0] && index < range[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String priorityOf(String block) {
+        Matcher badge = BADGE_CLASS.matcher(block);
+        if (badge.find()) {
+            String code = badge.group(2) != null ? badge.group(2) : badge.group(3);
+            return switch (code.toLowerCase(Locale.ROOT)) {
+                case "must" -> "必会";
+                case "often" -> "常考";
+                case "lookup" -> "查表定位";
+                default -> "了解";
+            };
+        }
+        for (String priority : List.of("必会", "常考", "查表定位", "了解")) {
+            if (block.contains(priority)) {
+                return priority;
+            }
+        }
+        return "了解";
     }
 
     static String esc(String s) {

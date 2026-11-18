@@ -80,6 +80,7 @@ public class DocumentRetryService {
                     DocumentRetryStatus.RETRYING.name(), null, now, now, null);
             try {
                 db.inTransaction(() -> {
+                    if (db.getCourse(courseId) == null) throw ApiException.notFound("课程不存在");
                     if (db.markDocumentProcessingForRetry(documentId) != 1) {
                         throw new ApiException(409, "DOCUMENT_NOT_RETRYABLE",
                                 "当前资料不处于可重试的失败状态");

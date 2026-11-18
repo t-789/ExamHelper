@@ -191,11 +191,14 @@ public class IngestService {
 
     /** 同一课程同时只允许一个导入执行体；与索引/重试准入一起构成内容变更互斥。 */
     private synchronized void beginImport(String courseId) {
-        ImportState current = states.get(courseId);
-        if (current != null && "RUNNING".equals(current.status())) {
-            throw ApiException.conflict("COURSE_CONTENT_CHANGING", "课程资料正在导入，请稍后再试");
+        synchronized (db) {
+            if (db.getCourse(courseId) == null) throw ApiException.notFound("课程不存在");
+            ImportState current = states.get(courseId);
+            if (current != null && "RUNNING".equals(current.status())) {
+                throw ApiException.conflict("COURSE_CONTENT_CHANGING", "课程资料正在导入，请稍后再试");
+            }
+            states.put(courseId, new ImportState("RUNNING", "正在扫描资料…", 0, 0, "DISCOVERING"));
         }
-        states.put(courseId, new ImportState("RUNNING", "正在扫描资料…", 0, 0, "DISCOVERING"));
     }
 
     private void submit(String courseId, String jobId, Job job) {

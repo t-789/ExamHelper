@@ -27,7 +27,6 @@ public class LlmReviewer {
             "CITATION_NOT_SUPPORTED", "FORMULA_MISSING_CONDITION",
             "ANSWER_QUESTIONABLE", "STRUCTURE_WEAK");
     private static final int MAX_HTML_CHARS = 6000;
-    private static final int MAX_OUTPUT_TOKENS = 4096;
 
     private static final String SYSTEM = """
             你是复习资料的质检员。只做检查，不改写、不补充、不输出 HTML。
@@ -65,7 +64,7 @@ public class LlmReviewer {
         String system = SYSTEM;
         String user = buildUser(chapter, html, slotToChunk, chunkLookup, docLookup, contextChars);
         LlmClient.LlmResult result = llm.chat(userId, taskId, AGENT, chapter, "flash",
-                system, user, true, MAX_OUTPUT_TOKENS);
+                system, user, true);
         return parse(result.content(), severeRules);
     }
 

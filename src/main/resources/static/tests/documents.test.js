@@ -78,6 +78,14 @@ const OK_DOC = {
 export default {
   name: 'documents',
   tests: [
+    ['去重备注不是失败，扫描资料明确不支持 OCR', () => {
+      const ok = textOf(documentRow({ ...OK_DOC, skipReason: '已去除 1 个近似重复页' }));
+      assert(ok.includes('已去除 1 个近似重复页'));
+      assert(!ok.includes('失败原因'));
+      const low = textOf(documentRow({ ...OK_DOC, status: 'LOW_TEXT', skipReason: '超过 80% 的页无法提取文字（需 OCR）' }));
+      assert(low.includes('目前暂不支持 OCR'));
+      assert(!low.includes('失败原因'));
+    }],
     ['只有 ERROR 且 retryable 显示重试入口', () => {
       equal(isRetryAvailable(ERROR_DOC), true);
       equal(isRetryAvailable({ ...ERROR_DOC, retryStatus: 'RETRYING' }), false);
@@ -92,7 +100,7 @@ export default {
       equal(retryButtonLabel(false), '重试');
       equal(retryButtonLabel(true), '重试中…');
       equal(retryCompletionText({ retryStatus: 'OK' }), '重试成功，资料已恢复');
-      equal(retryCompletionText({ retryStatus: 'LOW_TEXT' }), '重试完成，但文本不足，仍需 OCR');
+      equal(retryCompletionText({ retryStatus: 'LOW_TEXT' }), '重试完成，但文本不足；目前暂不支持 OCR');
       equal(retryCompletionText({ retryStatus: 'ERROR' }), '重试仍未成功，请查看失败原因');
       equal(isRetryInProgress({ retryStatus: 'RETRYING' }), true);
       equal(isRetryInProgress({ retryStatus: 'OK' }), false);

@@ -9,6 +9,10 @@ services:
       - .env
     environment:
       EXAMHELPER_DATA_DIR: /app/data
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: -Duser.timezone=Asia/Shanghai
+      # 显式固定容器监听端口，避免 .env 的 SERVER_PORT 只改监听、不改映射
+      SERVER_PORT: "8080"
     volumes:
       - ./data:/app/data
       - ./materials:/app/materials:ro

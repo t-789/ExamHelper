@@ -336,6 +336,7 @@ class SchemaMigrationTest {
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile)) {
             exec(conn, "PRAGMA foreign_keys=ON");
             insertV6Rows(conn);
+            exec(conn, "UPDATE task SET status='DONE'");
         }
 
         db.deleteCourse("c1");

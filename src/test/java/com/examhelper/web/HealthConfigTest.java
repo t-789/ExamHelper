@@ -21,7 +21,9 @@ import org.springframework.test.web.servlet.MockMvc;
 @TestPropertySource(properties = {
         "examhelper.data-dir=target/test-data/health-config",
         "examhelper.llm.api-key=",
-        "examhelper.auth.enabled=false"
+        "examhelper.auth.enabled=true",
+        "examhelper.auth.admin-password=",
+        "examhelper.llm.mock=false"
 })
 class HealthConfigTest {
 
@@ -35,6 +37,7 @@ class HealthConfigTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         JsonNode node = Json.MAPPER.readTree(body);
 
+        assertFalse(node.path("llmAvailable").asBoolean(), "未填 Key 仍应通过进程健康检查");
         assertFalse(node.has("indexTaskTokenBudget"), "单任务预算已移除");
         assertEquals(3, node.path("indexConcurrency").asInt());
         assertEquals(0, node.path("activeIndexCount").asInt());

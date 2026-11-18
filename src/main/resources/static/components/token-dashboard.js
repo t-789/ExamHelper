@@ -1,5 +1,5 @@
 import { h, replaceChildren } from './feedback.js';
-import { chartTable, createBarChart } from '../charts.js';
+import { chartTable } from '../charts.js';
 import {
   computeTokenTotals,
   formatNumber,
@@ -86,7 +86,7 @@ export function renderTokenDashboard(container, options = {}) {
     }
 
     if (!view.hasData) {
-      children.push(h('p', { className: 'muted small', text: '暂无 token 用量。离线规则模式不调用 LLM，用量为 0。' }));
+      children.push(h('p', { className: 'muted small', text: '暂无 token 用量，尚未记录到模型调用。' }));
     }
 
     children.push(h('div', { className: 'stats' }, [
@@ -108,10 +108,6 @@ export function renderTokenDashboard(container, options = {}) {
 
     if (view.byChapter.length) {
       children.push(h('h3', { text: '按章节' }));
-      children.push(createBarChart(view.byChapter.map(group => ({
-        label: group.label,
-        value: group.total
-      })), { title: '按章节 token 用量' }));
       children.push(chartTable(view.byChapter, { labelHeader: '章节' }));
     }
 
@@ -121,7 +117,7 @@ export function renderTokenDashboard(container, options = {}) {
     }
 
     if (!view.byChapter.length && !view.byAgent.length) {
-      children.push(h('p', { className: 'muted small', text: '暂无分组数据；离线模式或尚未发生调用时属正常。' }));
+      children.push(h('p', { className: 'muted small', text: '暂无分组数据。' }));
     }
 
     replaceChildren(host, children);

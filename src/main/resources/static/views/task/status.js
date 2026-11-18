@@ -37,7 +37,7 @@ export function taskStatusNotice(task) {
   if (state.status === 'FAILED') {
     return h('div', { className: 'notice notice-error', role: 'alert' }, [
       h('strong', { text: '生成失败' }),
-      h('p', { className: 'notice-message', text: (task && task.error) || '请稍后重新创建任务。' })
+      h('p', { className: 'notice-message', text: (task && task.error) || '可点击“继续生成”重试未完成章节。' })
     ]);
   }
   if (state.status === 'RUNNING' || state.status === 'PENDING') {

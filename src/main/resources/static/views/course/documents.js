@@ -42,7 +42,7 @@ export function retryButtonLabel(retrying) {
 export function retryCompletionText(document) {
   const status = String(document && document.retryStatus || '').toUpperCase();
   if (status === 'OK') return '重试成功，资料已恢复';
-  if (status === 'LOW_TEXT') return '重试完成，但文本不足，仍需 OCR';
+  if (status === 'LOW_TEXT') return '重试完成，但文本不足；目前暂不支持 OCR';
   if (status === 'ERROR') return '重试仍未成功，请查看失败原因';
   return '重试完成';
 }
@@ -90,7 +90,10 @@ export function documentRow(document, options = {}) {
     children.push(h('span', { className: 'badge low', text: `${formatNumber(document.lowTextPages)} 页低文本` }));
   }
   if (document.skipReason) {
-    children.push(h('span', { className: 'muted small', text: `失败原因：${document.skipReason}` }));
+    const prefix = document.status === 'ERROR' ? '失败原因：' : '';
+    const ocrNote = document.status === 'LOW_TEXT' && !document.skipReason.includes('暂不支持')
+      ? '；目前暂不支持 OCR' : '';
+    children.push(h('span', { className: 'muted small', text: `${prefix}${document.skipReason}${ocrNote}` }));
   }
   if (document.lastRetryError && document.lastRetryError !== document.skipReason) {
     children.push(h('span', { className: 'muted small', text: `最近重试：${document.lastRetryError}` }));
