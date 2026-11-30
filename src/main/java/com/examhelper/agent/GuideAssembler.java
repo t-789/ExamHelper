@@ -222,9 +222,10 @@ public class GuideAssembler {
                 sb.append("·跨章复用，首见「").append(esc(item.firstChapter())).append("」");
             }
             sb.append("</p><h4>").append(index++).append(". ").append(esc(practice.stem()))
-                    .append("</h4><p><strong>答案：</strong>").append(esc(practice.answer()))
+                    .append("</h4><details class=\"practice-solution\" open><summary>查看答案与解析</summary>")
+                    .append("<p><strong>答案：</strong>").append(esc(practice.answer()))
                     .append("</p><p><strong>解析：</strong>").append(esc(practice.analysis()))
-                    .append("</p><p class=\"practice-src\">");
+                    .append("</p></details><p class=\"practice-src\">");
             boolean first = true;
             for (String slot : practice.pSlots()) {
                 String unitId = practiceRepository.targetId(item.practiceId(), "P", slot);
@@ -438,9 +439,40 @@ public class GuideAssembler {
             }
             .section h2 { margin: 0 0 4px; font-size: 1.35rem; }
             .chapter-lead { color: var(--muted); font-size: .9rem; margin: 0 0 14px; }
-            .topic { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+            .topic { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; transition: opacity .15s; }
             .topic:first-of-type { border-top: 0; }
+            .topic-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+            .topic-head h3 { margin: 0 0 6px; font-size: 1.05rem; flex: 1; }
             .topic h3 { margin: 0 0 6px; font-size: 1.05rem; }
+            .topic-check {
+              border: 1px solid var(--line); background: #fff; color: var(--muted);
+              border-radius: 999px; padding: 3px 10px; font: inherit; font-size: .8rem;
+              cursor: pointer; white-space: nowrap; flex-shrink: 0;
+            }
+            .topic-check:hover { border-color: var(--accent); color: var(--accent); }
+            .topic-check.done { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; font-weight: 600; }
+            .topic.mastered { opacity: .78; }
+            .self-test-hint {
+              display: none; margin: 4px 0 6px; font-size: .8rem; color: var(--accent);
+            }
+            .self-test-mode .topic:not(.revealed) { cursor: pointer; }
+            .self-test-mode .topic:not(.revealed) .self-test-hint { display: block; }
+            .self-test-mode .topic:not(.revealed) > :not(h3):not(.topic-head):not(.self-test-hint) {
+              filter: blur(6px);
+              user-select: none;
+              transition: filter .15s;
+            }
+            .self-test-mode .topic.revealed > :not(h3):not(.topic-head):not(.self-test-hint) {
+              filter: none;
+            }
+            .practice { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+            .practice-tag { margin: 0 0 4px; font-size: .82rem; color: var(--muted); }
+            .practice-solution {
+              margin: 8px 0; padding: 8px 12px; background: #f8faf9;
+              border: 1px solid var(--line); border-radius: 8px;
+            }
+            .practice-solution summary { font-size: .88rem; font-weight: 600; color: var(--accent); }
+            .practice-solution p { margin: 6px 0 0; }
             .topic ul { margin: 6px 0 8px; padding-left: 20px; }
             .topic li { margin: 3px 0; }
             .note { color: var(--muted); font-size: .92rem; }
@@ -503,11 +535,20 @@ public class GuideAssembler {
               header.top { padding: 16px; }
             }
             @media print {
-              body { background: #fff; }
-              header.top, nav.toc, #backtop, .tools { display: none; }
+              @page { size: A4; margin: 14mm 12mm; }
+              body { background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+              header.top { border-bottom: 1px solid #cbd5e1; padding: 0 0 10px; margin-bottom: 12px; }
+              header.top .tools, nav.toc, #backtop, .topic-check, .self-test-hint { display: none !important; }
               .layout { display: block; max-width: none; padding: 0; }
-              .section { border: 0; border-radius: 0; padding: 0 0 14px; break-inside: avoid; }
+              .section { border: 0; border-radius: 0; padding: 0 0 12px; margin-bottom: 14px; break-inside: auto; }
+              .topic, .practice, .source-table tr { break-inside: avoid; page-break-inside: avoid; }
+              .topic.mastered { opacity: 1; }
+              .self-test-mode .topic:not(.revealed) > :not(h3):not(.topic-head):not(.self-test-hint) {
+                filter: none !important;
+                user-select: auto;
+              }
               a.src { border: 0; background: none; padding: 0; }
+              footer.notes { padding: 0; margin: 12px 0 0; }
             }
             </style>
             </head>
@@ -525,6 +566,11 @@ public class GuideAssembler {
                     <button data-priority="常考">常考</button>
                     <button data-priority="了解">了解</button>
                     <button data-priority="查表定位">查表定位</button>
+                  </div>
+                  <div class="filters" role="group" aria-label="复习模式">
+                    <button id="unmastered-only" type="button">只看未掌握</button>
+                    <button id="self-test-toggle" type="button">自测模式</button>
+                    <span id="mastery-info" class="muted"></span>
                   </div>
                 </div>
               </div>
@@ -558,30 +604,101 @@ public class GuideAssembler {
             <script>
             (function () {
               var q = document.getElementById('q');
-              var topics = Array.prototype.slice.call(document.querySelectorAll('.topic'));
+              var mainEl = document.querySelector('main');
+              var topics = Array.prototype.slice.call(document.querySelectorAll('main .topic'));
               var sections = Array.prototype.slice.call(document.querySelectorAll('main .section'));
+              var unmasteredBtn = document.getElementById('unmastered-only');
+              var selfTestBtn = document.getElementById('self-test-toggle');
+              var masteryInfo = document.getElementById('mastery-info');
+              var storageKey = 'examhelper:standalone-mastery:' + encodeURIComponent(document.title || 'guide');
               var filter = 'all';
+              var unmasteredOnly = false;
+              var selfTest = false;
+              var mastered = {};
+
+              try {
+                var saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+                if (Array.isArray(saved)) {
+                  saved.forEach(function (i) { mastered[String(i)] = true; });
+                }
+              } catch (e) {}
+
+              function saveMastered() {
+                try {
+                  localStorage.setItem(storageKey, JSON.stringify(Object.keys(mastered)));
+                } catch (e) {}
+              }
+
+              function updateMasteryInfo() {
+                if (!masteryInfo) return;
+                if (!topics.length) { masteryInfo.textContent = ''; return; }
+                var count = 0;
+                topics.forEach(function (_t, idx) { if (mastered[String(idx)]) count++; });
+                masteryInfo.textContent = '已掌握 ' + count + ' / ' + topics.length;
+              }
+
+              topics.forEach(function (topic, idx) {
+                var h3 = topic.querySelector('h3');
+                var head = document.createElement('div');
+                head.className = 'topic-head';
+                if (h3) {
+                  topic.insertBefore(head, h3);
+                  head.appendChild(h3);
+                } else {
+                  topic.insertBefore(head, topic.firstChild);
+                }
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'topic-check';
+                function syncTopic() {
+                  var done = !!mastered[String(idx)];
+                  btn.classList.toggle('done', done);
+                  btn.textContent = done ? '✓ 已掌握' : '待复习';
+                  topic.classList.toggle('mastered', done);
+                }
+                btn.addEventListener('click', function (ev) {
+                  ev.stopPropagation();
+                  if (mastered[String(idx)]) delete mastered[String(idx)];
+                  else mastered[String(idx)] = true;
+                  saveMastered();
+                  syncTopic();
+                  updateMasteryInfo();
+                  apply();
+                });
+                head.appendChild(btn);
+                var hint = document.createElement('p');
+                hint.className = 'self-test-hint';
+                hint.textContent = '自测模式：点击卡片显示要点内容';
+                head.insertAdjacentElement('afterend', hint);
+                topic.addEventListener('click', function (ev) {
+                  if (!selfTest) return;
+                  if (ev.target && ev.target.closest && ev.target.closest('a,button,summary,details')) return;
+                  topic.classList.toggle('revealed');
+                });
+                syncTopic();
+              });
+              updateMasteryInfo();
 
               function apply() {
                 var term = (q && q.value || '').trim().toLowerCase();
-                topics.forEach(function (t) {
+                topics.forEach(function (t, idx) {
                   var text = (t.textContent || '').toLowerCase();
                   var priority = t.getAttribute('data-priority') || '';
                   var okText = !term || text.indexOf(term) >= 0;
                   var okPriority = filter === 'all' || priority === filter;
-                  t.classList.toggle('hidden', !(okText && okPriority));
+                  var okMastery = !unmasteredOnly || !mastered[String(idx)];
+                  t.classList.toggle('hidden', !(okText && okPriority && okMastery));
                 });
                 sections.forEach(function (s) {
                   if (s.id === 'sources') { return; }
-                  var visible = s.querySelector('.topic:not(.hidden)') || s.querySelector('.topic') === null;
                   var hasTopics = s.querySelector('.topic') !== null;
                   s.classList.toggle('hidden', hasTopics && !s.querySelector('.topic:not(.hidden)'));
                 });
               }
               if (q) { q.addEventListener('input', apply); }
-              document.querySelectorAll('.filters button').forEach(function (btn) {
+              document.querySelectorAll('.filters button[data-priority]').forEach(function (btn) {
                 btn.addEventListener('click', function () {
-                  document.querySelectorAll('.filters button').forEach(function (b) {
+                  document.querySelectorAll('.filters button[data-priority]').forEach(function (b) {
                     b.classList.remove('active');
                   });
                   btn.classList.add('active');
@@ -589,6 +706,26 @@ public class GuideAssembler {
                   apply();
                 });
               });
+              if (unmasteredBtn) {
+                unmasteredBtn.addEventListener('click', function () {
+                  unmasteredOnly = !unmasteredOnly;
+                  unmasteredBtn.classList.toggle('active', unmasteredOnly);
+                  apply();
+                });
+              }
+              if (selfTestBtn) {
+                selfTestBtn.addEventListener('click', function () {
+                  selfTest = !selfTest;
+                  selfTestBtn.classList.toggle('active', selfTest);
+                  if (mainEl) mainEl.classList.toggle('self-test-mode', selfTest);
+                  if (!selfTest) {
+                    topics.forEach(function (t) { t.classList.remove('revealed'); });
+                  }
+                  document.querySelectorAll('details.practice-solution').forEach(function (d) {
+                    d.open = !selfTest;
+                  });
+                });
+              }
             })();
             </script>
             </body>

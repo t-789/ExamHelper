@@ -46,8 +46,7 @@ export function renderUpload(container, ctx, course, options = {}) {
   const fileMeta = h('p', { className: 'muted small', text: '选择包含 PPT/PPTX、PDF、DOC、DOCX 资料的 zip 压缩包，系统会自动清洗、去重并保留相对路径。' });
   const sessionHost = h('div', { className: 'chunk-session', 'aria-live': 'polite' });
   const progressHost = h('div', { className: 'import-progress', 'aria-live': 'polite' });
-  const chunkButton = h('button', { type: 'button', className: 'primary', text: '分片上传并解析' });
-  const wholeButton = h('button', { type: 'button', className: 'small', text: '整包上传（小文件）' });
+  const chunkButton = h('button', { type: 'button', className: 'primary', text: '上传并解析' });
 
   function busy() {
     return store.isPending(lockKey);
@@ -55,10 +54,9 @@ export function renderUpload(container, ctx, course, options = {}) {
 
   function setBusy(on, label) {
     chunkButton.disabled = on || !selectedFile || chunk.selection === undefined || busy();
-    wholeButton.disabled = on || !selectedFile || busy();
     fileInput.disabled = on;
     if (on && label) chunkButton.textContent = label;
-    else if (!on) chunkButton.textContent = chunk.failedChunkIndex === null ? '分片上传并解析' : '重试当前分片';
+    else if (!on) chunkButton.textContent = chunk.failedChunkIndex === null ? '上传并解析' : '重试当前分片';
   }
 
   function drawChunkProgress() {
@@ -287,7 +285,6 @@ export function renderUpload(container, ctx, course, options = {}) {
         throw error;
       }
       chunkButton.textContent = '服务器导入中…';
-      wholeButton.disabled = true;
       watchImport();
     } catch (error) {
       if (Array.isArray(error && error.confirmedChunks)) {
@@ -317,44 +314,6 @@ export function renderUpload(container, ctx, course, options = {}) {
         h('div', { className: 'notice notice-error', role: 'alert' }, [
           h('strong', { text: expired ? '上传会话已失效' : '分片上传失败' }),
           h('p', { className: 'notice-message', text: message || info.message })
-        ])
-      ]);
-    }
-  }
-
-  async function startWholeUpload() {
-    if (!selectedFile) {
-      toast('请先选择 zip 文件');
-      fileInput.focus();
-      return;
-    }
-    if (!isZipFileName(selectedFile.name)) {
-      toast('只接受 zip 压缩包');
-      return;
-    }
-    if (!store.acquire(lockKey)) return;
-    setBusy(true, '上传中…');
-    replaceChildren(progressHost, [
-      h('p', { className: 'small', text: '正在上传文件…' }),
-      progressBar(0, true)
-    ]);
-    try {
-      const form = new FormData();
-      form.append('file', selectedFile, selectedFile.name);
-      await api.postForm(`/api/courses/${courseId}/upload`, form);
-      chunkButton.textContent = '服务器导入中…';
-      watchImport();
-    } catch (error) {
-      store.release(lockKey);
-      setBusy(false);
-      const info = friendlyError(error, { title: '上传失败' });
-      const message = error && error.status === 413
-        ? '压缩包超过上传上限，请拆分后再试。'
-        : info.message;
-      replaceChildren(progressHost, [
-        h('div', { className: 'notice notice-error', role: 'alert' }, [
-          h('strong', { text: '上传失败' }),
-          h('p', { className: 'notice-message', text: message })
         ])
       ]);
     }
@@ -390,7 +349,6 @@ export function renderUpload(container, ctx, course, options = {}) {
   });
 
   chunkButton.addEventListener('click', startChunkedUpload);
-  wholeButton.addEventListener('click', startWholeUpload);
 
   if (state && state.running) {
     setBusy(true, '服务器导入中…');
@@ -410,7 +368,7 @@ export function renderUpload(container, ctx, course, options = {}) {
       fileMeta
     ]),
     sessionHost,
-    h('div', { className: 'row' }, [chunkButton, wholeButton]),
+    h('div', { className: 'row' }, [chunkButton]),
     progressHost
   ]);
   setBusy(false);

@@ -1,5 +1,6 @@
 import { deepEqual, equal } from './assert.js';
 import { taskListItem } from '../views/course/tasks.js';
+import { chapterRow, parseSectionMemory } from '../views/task/chapters.js';
 import { renderTask } from '../views/task/index.js';
 import { textOf } from './fake-dom.js';
 import {
@@ -190,6 +191,66 @@ export default {
       const restored = host.querySelectorAll('details')[0];
       equal(restored.open, true);
       equal(restored.hasAttribute('open'), true);
+    }],
+    ['终态任务只展示完整 token 看板，不重复渲染精简用量卡', async () => {
+      const host = document.createElement('main');
+      await renderTask({
+        host,
+        route: { params: { id: 't-done' } },
+        polling: {},
+        api: {
+          get: async url => url.endsWith('/tokens') ? { promptTokens: 100, completionTokens: 50 } : {
+            task: { id: 't-done', courseId: 'c1', status: 'DONE' },
+            sections: [{ idx: 0, chapter: '第一章 绪论' }],
+            plan: PLAN,
+            tokens: { promptTokens: 100, completionTokens: 50 }
+          }
+        }
+      });
+      const text = textOf(host);
+      equal(text.includes('本次 token 用量'), false);
+      equal(text.includes('多 Agent 协作轨迹'), true);
+    }],
+    ['JSON 格式跨章摘要按中文分组渲染并去重引用槽位，纯文本安全回退', () => {
+      const jsonMemory = JSON.stringify({
+        chapter: '第一章',
+        concepts: ['样本空间', '条件概率'],
+        formulas: ['P(A|B)=P(AB)/P(B)'],
+        traps: ['不要把 P(A|B) 与 P(AB) 混淆'],
+        gaps: [],
+        carryForward: ['全概率公式用于后续分布计算'],
+        usedSlots: ['S1', 'S2', 'S1', 'S2']
+      });
+      const parsed = parseSectionMemory(jsonMemory);
+      equal(!!parsed, true);
+      deepEqual(parsed.groups.map(g => g.label), ['核心概念', '关键公式与要点', '易错点与提示', '跨章衔接', '已引用出处槽位']);
+      deepEqual(parsed.groups.find(g => g.key === 'usedSlots').items, ['S1', 'S2']);
+
+      const row = chapterRow({
+        idx: 0,
+        title: '第一章',
+        state: 'DONE',
+        label: '已完成',
+        inputTokens: 100,
+        outputTokens: 200,
+        memory: jsonMemory
+      });
+      const rendered = textOf(row);
+      equal(rendered.includes('核心概念'), true);
+      equal(rendered.includes('样本空间'), true);
+      equal(rendered.includes('{"chapter"'), false);
+
+      equal(parseSectionMemory('普通纯文本摘要'), null);
+      const fallbackRow = chapterRow({
+        idx: 1,
+        title: '第二章',
+        state: 'DONE',
+        label: '已完成',
+        inputTokens: 50,
+        outputTokens: 60,
+        memory: '普通纯文本摘要'
+      });
+      equal(textOf(fallbackRow).includes('普通纯文本摘要'), true);
     }]
   ]
 };

@@ -25,3 +25,68 @@ export function downloadHtml(html, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;
 }
+
+function escapeTitle(value) {
+  return String(value ?? '复习指南')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function preparePrintableGuideHtml(html, title) {
+  const raw = String(html ?? '');
+  if (!raw) return '';
+  const cleanTitle = String(title || '复习指南').replace(/\.html$/i, '').trim() || '复习指南';
+  let result = raw.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeTitle(cleanTitle)}</title>`);
+  result = result.replace(/<details\b([^>]*class="[^"]*\bpractice-solution\b[^"]*"[^>]*)>/gi, (full, attrs) => {
+    return /\bopen\b/i.test(attrs) ? full : `<details${attrs} open>`;
+  });
+  return result;
+}
+
+export function exportGuidePdf(html, title) {
+  const content = preparePrintableGuideHtml(html, title);
+  if (!content || !document || !document.body) return false;
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    setTimeout(() => iframe.remove(), 300);
+  };
+
+  iframe.addEventListener('load', async () => {
+    const win = iframe.contentWindow;
+    if (!win) {
+      cleanup();
+      return;
+    }
+    try {
+      const mj = win.MathJax;
+      if (mj && mj.startup && mj.startup.promise && typeof mj.startup.promise.then === 'function') {
+        await Promise.race([
+          mj.startup.promise.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, 4000))
+        ]);
+      }
+    } catch (error) {
+      // ignore mathjax wait failures
+    }
+    try {
+      win.addEventListener('afterprint', cleanup, { once: true });
+      win.focus();
+      win.print();
+    } catch (error) {
+      cleanup();
+      return;
+    }
+    setTimeout(cleanup, 15000);
+  }, { once: true });
+
+  iframe.srcdoc = content;
+  document.body.appendChild(iframe);
+  return true;
+}

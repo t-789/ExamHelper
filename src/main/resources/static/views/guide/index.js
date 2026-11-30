@@ -10,7 +10,14 @@ import {
   PRIORITIES
 } from './navigation.js';
 import { bindCitationLinks } from './citations.js';
-import { downloadHtml, guideFileName } from './download.js';
+import { downloadHtml, exportGuidePdf, guideFileName } from './download.js';
+import {
+  applySelfTestMode,
+  decorateGuideTopics,
+  loadMasteredSet,
+  masteryStats,
+  saveMasteredSet
+} from './study.js';
 import { partialReasonText, stopReasonLabel } from '../task/cancel-flow.js';
 
 let mathJaxLoader = null;
@@ -176,22 +183,48 @@ export async function renderGuide(ctx) {
   const shadow = buildShadowContent(contentHost, cleanDoc);
   typesetGuide(shadow);
 
+  const masteredSet = loadMasteredSet(taskId);
+  let priority = 'all';
+  let unmasteredOnly = false;
+  let selfTest = false;
+
   const matchInfo = h('span', { className: 'muted small', text: '' });
+  const masteryInfo = h('span', { className: 'muted small guide-mastery-info', text: '' });
   const searchInput = h('input', {
     type: 'search',
     id: `guide-search-${taskId}`,
     placeholder: '搜索知识点、关键词…',
     'aria-label': '搜索指南内容'
   });
-  let priority = 'all';
+
+  function updateMasteryInfo() {
+    const stats = masteryStats(model.topics.length, masteredSet);
+    masteryInfo.textContent = stats.total ? `已掌握 ${stats.mastered} / ${stats.total}` : '';
+  }
 
   function applyFilter() {
-    applyTopicFilter(shadow, { term: searchInput.value, priority });
-    const visible = countVisibleTopics(model.topics, searchInput.value, priority);
+    applyTopicFilter(shadow, {
+      term: searchInput.value,
+      priority,
+      unmasteredOnly,
+      masteredSet
+    });
+    const visible = countVisibleTopics(model.topics, searchInput.value, priority, unmasteredOnly, masteredSet);
     matchInfo.textContent = model.topics.length
       ? visible === 0 ? '没有匹配的知识点' : `匹配 ${visible} / ${model.topics.length} 个知识点`
       : '';
   }
+
+  decorateGuideTopics(shadow, {
+    masteredSet,
+    isSelfTest: () => selfTest,
+    onToggle: () => {
+      saveMasteredSet(taskId, masteredSet);
+      updateMasteryInfo();
+      applyFilter();
+    }
+  });
+  updateMasteryInfo();
 
   searchInput.addEventListener('input', applyFilter);
   const priorityButtons = PRIORITIES.map(label => h('button', {
@@ -207,6 +240,31 @@ export async function renderGuide(ctx) {
     }
   }));
 
+  const unmasteredButton = h('button', {
+    type: 'button',
+    className: 'small',
+    text: '只看未掌握',
+    onclick: () => {
+      unmasteredOnly = !unmasteredOnly;
+      unmasteredButton.classList.toggle('active', unmasteredOnly);
+      unmasteredButton.setAttribute('aria-pressed', unmasteredOnly ? 'true' : 'false');
+      applyFilter();
+    }
+  });
+
+  const selfTestButton = h('button', {
+    type: 'button',
+    className: 'small',
+    text: '自测模式',
+    onclick: () => {
+      selfTest = !selfTest;
+      selfTestButton.classList.toggle('active', selfTest);
+      selfTestButton.setAttribute('aria-pressed', selfTest ? 'true' : 'false');
+      applySelfTestMode(shadow, selfTest);
+      toast(selfTest ? '已开启自测模式，点击知识点或答案查看详情' : '已退出自测模式');
+    }
+  });
+
   bindCitationLinks(shadow, api);
 
   const downloadButton = h('button', {
@@ -216,6 +274,19 @@ export async function renderGuide(ctx) {
     onclick: () => {
       const fileName = guideFileName(courseNameFromTitle(model.title), task.id, task.status);
       if (downloadHtml(html, fileName)) toast('已开始下载自包含 HTML');
+    }
+  });
+
+  const pdfButton = h('button', {
+    type: 'button',
+    text: '另存为 PDF',
+    onclick: () => {
+      const pdfTitle = guideFileName(courseNameFromTitle(model.title), task.id, task.status).replace(/\.html$/i, '');
+      if (exportGuidePdf(html, pdfTitle)) {
+        toast('请在弹出窗口中选择“存储为 PDF”');
+      } else {
+        toast('当前环境不支持导出 PDF，可下载 HTML 后用浏览器导出', 'error');
+      }
     }
   });
 
@@ -230,7 +301,7 @@ export async function renderGuide(ctx) {
         h('p', { className: 'muted small', text: `${model.request || task.request || ''} ${model.scope ? `· ${model.scope}` : ''}` }),
         h('p', { className: 'muted small', text: `生成于 ${formatDateTime(task.finishedAt || task.createdAt)}` })
       ]),
-      h('div', { className: 'row' }, [downloadButton])
+      h('div', { className: 'row' }, [downloadButton, pdfButton])
     ])
   ];
 
@@ -294,6 +365,11 @@ export async function renderGuide(ctx) {
         }),
         ...priorityButtons
       ]),
+      h('div', { className: 'filters study-filters', role: 'group', 'aria-label': '复习工具' }, [
+        unmasteredButton,
+        selfTestButton
+      ]),
+      masteryInfo,
       matchInfo
     ])
   ]));

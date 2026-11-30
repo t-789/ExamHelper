@@ -81,6 +81,8 @@ examhelper:
     default-bonus-tokens: ${EXAMHELPER_INVITE_BONUS_TOKENS:50000}
     max-generate-per-request: ${EXAMHELPER_INVITE_MAX_GENERATE:50}
     required: ${EXAMHELPER_INVITE_REQUIRED:false}
+  demo:
+    enabled: ${EXAMHELPER_DEMO_ENABLED:true}
 
 logging:
   level:

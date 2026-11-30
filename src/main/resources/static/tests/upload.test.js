@@ -59,7 +59,7 @@ export default {
       equal(store.acquire('upload:c1'), true);
       store.release('upload:c1');
     }],
-    ['上传界面只接受单个 zip 并保留整包入口', () => {
+    ['上传界面只接受单个 zip 并合并为统一上传入口', () => {
       const container = document.createElement('section');
       const ctx = {
         api: {
@@ -75,8 +75,8 @@ export default {
       equal(input.getAttribute('accept'), '.zip,application/zip');
       equal(input.hasAttribute('multiple'), false);
       const text = textOf(container);
-      assert(text.includes('分片上传并解析'), '应保留分片上传主路径');
-      assert(text.includes('整包上传（小文件）'), '应保留原整包上传');
+      assert(text.includes('上传并解析'), '应保留统一分片上传入口');
+      assert(!text.includes('整包上传'), '不应保留重复的整包上传按钮');
       assert(!text.includes('课件直传'), '不应出现单文件课件直传');
     }]
   ]

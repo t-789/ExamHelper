@@ -57,6 +57,9 @@ class GuideCitationTest {
         assertTrue(html.contains("提示：本页包含公式或图示"));
         assertTrue(html.contains("• 第一段：条件概率定义"));
         assertFalse(html.contains("\uFFFD"), "展示文本不应残留 U+FFFD");
+        assertTrue(html.contains("id=\"unmastered-only\""), "独立 HTML 应包含只看未掌握筛选");
+        assertTrue(html.contains("id=\"self-test-toggle\""), "独立 HTML 应包含自测模式切换");
+        assertTrue(html.contains("@page { size: A4;"), "独立 HTML 应包含 PDF 导出分页样式");
     }
 
     @Test

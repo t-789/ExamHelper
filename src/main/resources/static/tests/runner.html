@@ -34,7 +34,9 @@ import upload from './upload.test.js';
 import indexing from './indexing.test.js';
 import generate from './generate.test.js';
 import taskState from './task-state.test.js';
+import agentTrace from './agent-trace.test.js';
 import guideSanitize from './guide-sanitize.test.js';
+import guideStudy from './guide-study.test.js';
 import citations from './citations.test.js';
 import guideDownload from './guide-download.test.js';
 import tokenDashboard from './token-dashboard.test.js';
@@ -53,7 +55,7 @@ import taskCancel from './task-cancel.test.js';
 import chunkUpload from './chunk-upload.test.js';
 import documents from './documents.test.js';
 
-const suites = [model, apiStore, polling, router, auth, home, upload, indexing, generate, taskState, guideSanitize, citations, guideDownload, tokenDashboard, reviewList, adminUsers, adminActions, inviteBatch, inviteList, audit, feedback, accessibility, security, progress, cancelFlow, taskCancel, chunkUpload, documents];
+const suites = [model, apiStore, polling, router, auth, home, upload, indexing, generate, taskState, agentTrace, guideSanitize, guideStudy, citations, guideDownload, tokenDashboard, reviewList, adminUsers, adminActions, inviteBatch, inviteList, audit, feedback, accessibility, security, progress, cancelFlow, taskCancel, chunkUpload, documents];
 const results = [];
 const tbody = document.getElementById('results');
 

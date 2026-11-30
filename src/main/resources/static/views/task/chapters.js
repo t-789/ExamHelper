@@ -6,6 +6,62 @@ function stateBadge(chapter) {
   return h('span', { className: `badge ${className}`, text: chapter.label });
 }
 
+const MEMORY_FIELDS = [
+  { key: 'concepts', label: '核心概念', kind: 'tags' },
+  { key: 'formulas', label: '关键公式与要点', kind: 'list' },
+  { key: 'traps', label: '易错点与提示', kind: 'list' },
+  { key: 'carryForward', label: '跨章衔接', kind: 'list' },
+  { key: 'gaps', label: '待补缺口', kind: 'list' },
+  { key: 'usedSlots', label: '已引用出处槽位', kind: 'tags', unique: true }
+];
+
+function cleanItems(rawList, unique = false) {
+  if (!Array.isArray(rawList)) return [];
+  const list = rawList
+    .map(item => String(item ?? '').trim())
+    .filter(Boolean);
+  return unique ? Array.from(new Set(list)) : list;
+}
+
+export function parseSectionMemory(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text || !text.startsWith('{')) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const hasKnownKey = MEMORY_FIELDS.some(field => Object.prototype.hasOwnProperty.call(parsed, field.key));
+  if (!hasKnownKey) return null;
+
+  const groups = MEMORY_FIELDS.map(field => ({
+    key: field.key,
+    label: field.label,
+    kind: field.kind,
+    items: cleanItems(parsed[field.key], field.unique)
+  })).filter(group => group.items.length > 0);
+
+  return {
+    chapter: String(parsed.chapter ?? '').trim(),
+    groups
+  };
+}
+
+function renderMemoryContent(raw) {
+  const structured = parseSectionMemory(raw);
+  if (!structured || !structured.groups.length) {
+    return h('p', { className: 'small memory-text', text: raw });
+  }
+  return h('div', { className: 'memory-structured' }, structured.groups.map(group => h('div', { className: 'memory-group' }, [
+    h('div', { className: 'memory-group-title', text: group.label }),
+    group.kind === 'tags'
+      ? h('div', { className: 'memory-tags' }, group.items.map(item => h('span', { className: 'memory-tag', text: item })))
+      : h('ul', { className: 'memory-list' }, group.items.map(item => h('li', { text: item })))
+  ])));
+}
+
 export function chapterRow(chapter, openMemories = null) {
   const children = [
     h('div', { className: 'grow' }, [
@@ -28,7 +84,7 @@ export function chapterRow(chapter, openMemories = null) {
       open: isOpen ? '' : null
     }, [
       h('summary', { className: 'small', text: '跨章摘要（section_memory，非课件原文）' }),
-      h('p', { className: 'small memory-text', text: chapter.memory })
+      renderMemoryContent(chapter.memory)
     ]);
     details.open = isOpen;
     details.addEventListener('toggle', () => {

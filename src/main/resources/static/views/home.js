@@ -70,7 +70,7 @@ function quotaCard(quota) {
     ]) : null,
     h('p', {
       className: 'muted small',
-      text: '额度为系统统一初始日额度，邀请码仅用于注册，不增加额度。'
+      text: '账号每日享有固定免费 token 额度，次日 0 点（北京时间）重置。'
     })
   ].filter(Boolean));
 }

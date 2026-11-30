@@ -8,6 +8,7 @@ import {
   isRunningTaskStatus
 } from '../../model.js';
 import { renderChapters } from './chapters.js';
+import { renderAgentTrace } from './agent-trace.js';
 import { taskStatusBadge, taskStatusNotice } from './status.js';
 import { canCancelTask, cancelResponseNotice, partialReasonText, restoreTaskCancelState, taskCancelLabel } from './cancel-flow.js';
 import { shouldShowSoftTimeout } from '../course/cancel-flow.js';
@@ -106,15 +107,16 @@ export async function renderTask(ctx) {
 
   const view = restoreTaskCancelState(detail);
   const openMemories = new Set();
+  const openPanels = new Set();
   let latest = detail;
   let lastFingerprint = '';
 
   function draw() {
-    syncOpenMemories(host, openMemories);
+    syncOpenDetails(host, openMemories, openPanels);
     const nextFingerprint = detailFingerprint(latest, view);
     if (nextFingerprint === lastFingerprint) return;
     lastFingerprint = nextFingerprint;
-    renderDetail(ctx, latest, view, requestCancel, requestRetry, openMemories);
+    renderDetail(ctx, latest, view, requestCancel, requestRetry, openMemories, openPanels);
   }
 
   async function requestRetry() {
@@ -209,22 +211,30 @@ export async function renderTask(ctx) {
   }
 }
 
-function syncOpenMemories(host, openMemories) {
+function syncOpenDetails(host, openMemories, openPanels) {
   if (!host || typeof host.querySelectorAll !== 'function') return;
   const nodes = host.querySelectorAll('details');
   if (!nodes || !nodes.length) return;
   nodes.forEach(details => {
-    const key = details.getAttribute('data-memory-key');
-    if (!key) return;
     const expanded = Boolean(details.open || details.hasAttribute('open'));
-    if (expanded) openMemories.add(key);
-    else openMemories.delete(key);
+    const memKey = details.getAttribute('data-memory-key');
+    if (memKey) {
+      if (expanded) openMemories.add(memKey);
+      else openMemories.delete(memKey);
+    }
+    const panelKey = details.getAttribute('data-panel-key');
+    if (panelKey && openPanels instanceof Set) {
+      if (expanded) openPanels.add(panelKey);
+      else openPanels.delete(panelKey);
+    }
   });
 }
 
 function detailFingerprint(detail, view) {
   const task = detail && detail.task || {};
   const sections = Array.isArray(detail && detail.sections) ? detail.sections : [];
+  const traces = Array.isArray(detail && detail.traces) ? detail.traces : [];
+  const practices = Array.isArray(detail && detail.practices) ? detail.practices : [];
   const warnings = Array.isArray(detail && detail.warnings) ? detail.warnings : [];
   const totals = computeTokenTotals(detail && detail.tokens || {});
   const softTimeout = Boolean(view.stopping && shouldShowSoftTimeout({
@@ -242,12 +252,14 @@ function detailFingerprint(detail, view) {
     sections: sections.map(s => [s.idx, s.chapter, s.inputTokens || 0, s.outputTokens || 0, s.memory || '']),
     planChapters: Array.isArray(detail && detail.plan && detail.plan.chapters)
       ? detail.plan.chapters.map(c => c.chapter || c.title || '') : [],
+    tracesCount: traces.length,
+    practicesCount: practices.length,
     tokens: [totals.input, totals.cacheHit, totals.output, totals.total],
     warnings
   });
 }
 
-function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories) {
+function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories, openPanels) {
   const { host } = ctx;
   const task = detail.task || {};
   const sections = Array.isArray(detail.sections) ? detail.sections : [];
@@ -258,6 +270,9 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories) {
 
   const chapterHost = h('section', { className: 'card' });
   renderChapters(chapterHost, plan, sections, task.status, task.stopReason, openMemories);
+
+  const traceHost = h('section', { className: 'card' });
+  renderAgentTrace(traceHost, detail, openPanels);
 
   const children = [
     header(detail, ctx, view, onCancel, onRetry),
@@ -278,7 +293,7 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories) {
   if (view.stopping && shouldShowSoftTimeout({ stopping: true, requestedAt: view.requestedAt })) {
     children.push(h('div', { className: 'notice notice-info', role: 'status' }, [
       h('strong', { text: '已受理，等待当前章节完成' }),
-      h('p', { className: 'notice-message', text: '按钮保持禁用，轮询继续；不会重复提交取消请求。' })
+      h('p', { className: 'notice-message', text: '当前章节完成后会自动停止，已生成内容会保留。' })
     ]));
   }
 
@@ -290,9 +305,11 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories) {
   }
 
   children.push(chapterHost);
-  children.push(tokenSummary(detail));
+  children.push(traceHost);
 
-  if (!isRunningTaskStatus(task.status) && task.status !== 'UNKNOWN') {
+  if (isRunningTaskStatus(task.status) || task.status === 'UNKNOWN') {
+    children.push(tokenSummary(detail));
+  } else {
     const dashboardHost = h('section', { className: 'card' });
     children.push(dashboardHost);
     renderTokenDashboard(dashboardHost, { api: ctx.api, scope: 'task', id: task.id });

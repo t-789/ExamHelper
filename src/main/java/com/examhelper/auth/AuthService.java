@@ -1,6 +1,7 @@
 package com.examhelper.auth;
 
 import com.examhelper.config.ExamHelperProperties;
+import com.examhelper.demo.DemoCourseProvisioner;
 import com.examhelper.model.Models.InviteRow;
 import com.examhelper.model.Models.UserRow;
 import com.examhelper.store.Db;
@@ -8,6 +9,9 @@ import com.examhelper.util.Json;
 import com.examhelper.web.ApiException;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -17,6 +21,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final Pattern USERNAME = Pattern.compile("^[a-zA-Z0-9_]{4,32}$");
 
     public record LoginResult(UserRow user, String token) {
@@ -27,6 +32,9 @@ public class AuthService {
     private final InviteService invites;
     private final SessionService sessions;
     private final ExamHelperProperties props;
+
+    @Autowired(required = false)
+    private DemoCourseProvisioner demoCourseProvisioner;
 
     public AuthService(Db db, PasswordHasher hasher, InviteService invites,
                        SessionService sessions, ExamHelperProperties props) {
@@ -68,6 +76,13 @@ public class AuthService {
                 invites.apply(pending, user.id());
             }
         });
+        if (demoCourseProvisioner != null) {
+            try {
+                demoCourseProvisioner.provisionForUser(user.id());
+            } catch (Exception e) {
+                log.warn("预置示例课程失败 user={}", user.id(), e);
+            }
+        }
         return db.getUserById(user.id());
     }
 

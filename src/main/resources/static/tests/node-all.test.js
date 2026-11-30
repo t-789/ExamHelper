@@ -11,7 +11,9 @@ import indexing from './indexing.test.js';
 import generate from './generate.test.js';
 import generateView from './generate-view.test.js';
 import taskState from './task-state.test.js';
+import agentTrace from './agent-trace.test.js';
 import guideSanitize from './guide-sanitize.test.js';
+import guideStudy from './guide-study.test.js';
 import citations from './citations.test.js';
 import guideDownload from './guide-download.test.js';
 import tokenDashboard from './token-dashboard.test.js';
@@ -42,7 +44,9 @@ const suites = [
   generate,
   generateView,
   taskState,
+  agentTrace,
   guideSanitize,
+  guideStudy,
   citations,
   guideDownload,
   tokenDashboard,

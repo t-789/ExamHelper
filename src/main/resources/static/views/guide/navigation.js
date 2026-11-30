@@ -26,28 +26,34 @@ export function collectGuideModel(doc) {
   };
 }
 
-export function topicMatches(topic, term, priority) {
+export function topicMatches(topic, term, priority, unmasteredOnly = false, masteredSet = null) {
   const keyword = String(term ?? '').trim().toLowerCase();
   const selected = priority || 'all';
   const matchText = !keyword || topic.text.includes(keyword);
   const matchPriority = selected === 'all' || topic.priority === selected;
-  return matchText && matchPriority;
+  const matchMastery = !unmasteredOnly || !(masteredSet instanceof Set && masteredSet.has(topic.index));
+  return matchText && matchPriority && matchMastery;
 }
 
-export function countVisibleTopics(topics, term, priority) {
+export function countVisibleTopics(topics, term, priority, unmasteredOnly = false, masteredSet = null) {
   return (Array.isArray(topics) ? topics : [])
-    .filter(topic => topicMatches(topic, term, priority)).length;
+    .filter(topic => topicMatches(topic, term, priority, unmasteredOnly, masteredSet)).length;
 }
 
 export function applyTopicFilter(doc, options = {}) {
   const term = String(options.term ?? '').trim().toLowerCase();
   const priority = options.priority || 'all';
+  const unmasteredOnly = Boolean(options.unmasteredOnly);
+  const masteredSet = options.masteredSet instanceof Set ? options.masteredSet : null;
   const topics = Array.from(doc.querySelectorAll('main .topic'));
-  topics.forEach(topic => {
+  topics.forEach((topic, index) => {
+    const rawIdx = topic.getAttribute('data-topic-idx');
+    const topicIdx = rawIdx !== null && rawIdx !== '' ? Number(rawIdx) : index;
     const text = String(topic.textContent || '').toLowerCase();
     const matchText = !term || text.includes(term);
     const matchPriority = priority === 'all' || topic.getAttribute('data-priority') === priority;
-    topic.classList.toggle('hidden', !(matchText && matchPriority));
+    const matchMastery = !unmasteredOnly || !(masteredSet && masteredSet.has(topicIdx));
+    topic.classList.toggle('hidden', !(matchText && matchPriority && matchMastery));
   });
   Array.from(doc.querySelectorAll('main .section')).forEach(section => {
     if (section.id === 'sources') return;

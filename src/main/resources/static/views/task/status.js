@@ -43,7 +43,7 @@ export function taskStatusNotice(task) {
   if (state.status === 'RUNNING' || state.status === 'PENDING') {
     return h('div', { className: 'notice notice-info', role: 'status' }, [
       h('strong', { text: state.status === 'RUNNING' ? '正在按章生成' : '任务已创建，等待开始生成' }),
-      h('p', { className: 'notice-message', text: '每 1 秒刷新一次；已完成章节会逐步出现。' })
+      h('p', { className: 'notice-message', text: '页面会自动更新进度，已完成章节可随时预览。' })
     ]);
   }
   return h('div', { className: 'notice notice-warn', role: 'status' }, [

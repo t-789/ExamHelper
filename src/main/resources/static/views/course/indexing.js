@@ -40,7 +40,7 @@ export function indexButtonLabel(status) {
 }
 
 function partialDetailText(reason) {
-  if (reason === 'QUOTA_EXHAUSTED') return '未索引部分未计费；充值后可继续索引。';
+  if (reason === 'QUOTA_EXHAUSTED') return '未索引部分未消耗额度；每日额度重置或管理员调整后可继续索引。';
   if (reason === 'BUDGET_EXHAUSTED') return '未索引部分未计费；提高预算后可继续索引。';
   return '已完成片段保留，点击“继续索引”会跳过它们。';
 }
