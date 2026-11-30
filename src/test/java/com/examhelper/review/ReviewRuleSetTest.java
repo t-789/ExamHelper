@@ -70,6 +70,16 @@ class ReviewRuleSetTest {
     }
 
     @Test
+    void r6DoesNotFalsePositiveOnNestedLatexBraces() {
+        String html = "<h2>第二章</h2><article class=\"topic\"><h3>正态与超几何</h3><p>" + BADGE
+                + "密度函数 \\(\\varphi(x)=\\frac{1}{\\sqrt{2\\pi}}e^{-x^2/2}\\)，"
+                + "分布律 \\[P\\{X=k\\}=\\frac{\\binom{M}{k}\\binom{N-M}{n-k}}{\\binom{N}{n}}\\] [S1]</p></article>";
+        List<ReviewFinding> findings = check(html, Map.of("S1", "k1"), Map.of("k1", chunk("k1", 3)));
+        assertTrue(findings.stream().noneMatch(f -> "R6".equals(f.rule())),
+                "嵌套 LaTeX 花括号 }} 不应误触发 R6: " + findings);
+    }
+
+    @Test
     void r6EmptyChapterIsFatal() {
         List<ReviewFinding> findings = check("<h2>第一章</h2>", Map.of(), Map.of());
         assertRule(findings, "R6", ReviewFinding.FATAL);

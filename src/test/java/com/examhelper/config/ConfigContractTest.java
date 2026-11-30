@@ -35,6 +35,13 @@ class ConfigContractTest {
         assertEquals(4, env.getProperty("examhelper.index.batch-concurrency", Integer.class));
         assertEquals(Boolean.TRUE,
                 env.getProperty("examhelper.review.llm-enabled", Boolean.class));
+        assertEquals("auto", env.getProperty("examhelper.llm.thinking", String.class));
+        assertEquals("low", env.getProperty("examhelper.llm.reasoning-effort", String.class));
+        assertEquals(4, env.getProperty("examhelper.write.chapter-concurrency", Integer.class));
+        assertEquals(1500L, env.getProperty("examhelper.write.cache-warmup-ms", Long.class));
+        assertEquals(Boolean.TRUE, env.getProperty("examhelper.review.async", Boolean.class));
+        assertEquals(24000, env.getProperty("examhelper.review.max-html-chars", Integer.class));
+        assertEquals("disabled", env.getProperty("examhelper.review.thinking", String.class));
 
         assertEquals(DataSize.ofMegabytes(8),
                 env.getProperty("examhelper.upload.chunk-size", DataSize.class));

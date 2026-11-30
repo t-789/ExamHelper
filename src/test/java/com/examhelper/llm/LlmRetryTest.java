@@ -66,6 +66,64 @@ class LlmRetryTest {
         }
     }
 
+    @Test
+    void thinkingAndReasoningEffortFollowConfigAndReviewerOverride() throws Exception {
+        try (StubLlmServer stub = new StubLlmServer()) {
+            ExamHelperProperties lowProps = propsWithThinking(stub, "auto", "low", "disabled");
+            LlmClient lowClient = new LlmClient(lowProps, openDb(lowProps));
+            lowClient.chat(null, null, "t-low", "Writer", "ch1", "pro", "sys", "usr", false, 0);
+            lowClient.chat(null, null, "t-rev", "Reviewer", "ch1", "flash", "sys", "usr", true, 0);
+
+            var writerReq = Json.MAPPER.readTree(stub.requestBodies().get(0));
+            assertEquals("enabled", writerReq.path("thinking").path("type").asText());
+            assertEquals("low", writerReq.path("reasoning_effort").asText());
+
+            var reviewerReq = Json.MAPPER.readTree(stub.requestBodies().get(1));
+            assertEquals("disabled", reviewerReq.path("thinking").path("type").asText());
+            assertFalse(reviewerReq.has("reasoning_effort"));
+
+            ExamHelperProperties highProps = propsWithThinking(stub, "auto", "high", "low");
+            LlmClient highClient = new LlmClient(highProps, openDb(highProps));
+            highClient.chat(null, null, "t-high", "Writer", "ch1", "pro", "sys", "usr", false, 0);
+            highClient.chat(null, null, "t-rev2", "Reviewer", "ch1", "flash", "sys", "usr", true, 0);
+
+            var writerHigh = Json.MAPPER.readTree(stub.requestBodies().get(2));
+            assertEquals("enabled", writerHigh.path("thinking").path("type").asText());
+            assertEquals("high", writerHigh.path("reasoning_effort").asText());
+
+            var reviewerLow = Json.MAPPER.readTree(stub.requestBodies().get(3));
+            assertEquals("enabled", reviewerLow.path("thinking").path("type").asText());
+            assertEquals("low", reviewerLow.path("reasoning_effort").asText());
+
+            ExamHelperProperties omitProps = propsWithThinking(stub, "omit", "low", "omit");
+            LlmClient omitClient = new LlmClient(omitProps, openDb(omitProps));
+            omitClient.chat(null, null, "t-omit", "Writer", "ch1", "pro", "sys", "usr", false, 0);
+            var writerOmit = Json.MAPPER.readTree(stub.requestBodies().get(4));
+            assertFalse(writerOmit.has("thinking"));
+            assertFalse(writerOmit.has("reasoning_effort"));
+        }
+    }
+
+    private static ExamHelperProperties propsWithThinking(StubLlmServer stub, String thinking,
+                                                            String effort, String reviewThinking)
+            throws Exception {
+        Path dir = Files.createTempDirectory("examhelper-llm-thinking");
+        return new ExamHelperProperties(
+                dir.toString(), "",
+                new ExamHelperProperties.Llm(stub.baseUrl(), "test-key", "flash", "pro",
+                        5, "false", 1, thinking, effort),
+                new ExamHelperProperties.Index(4, 3, "auto", 1024),
+                new ExamHelperProperties.Plan(4000, "standard", 30),
+                new ExamHelperProperties.Retrieve(8),
+                new ExamHelperProperties.Write(1024, 12000, 1),
+                new ExamHelperProperties.Review(false, 0, 400, "", false, 24000, reviewThinking),
+                new ExamHelperProperties.Quota(false, 120000, 200000, 1, 2000000),
+                new ExamHelperProperties.Baseline(0.7, 0.7),
+                new ExamHelperProperties.Auth(false, 168, 5, 15, "admin", "", 1200,
+                        false, false),
+                new ExamHelperProperties.Invite(8, 0, 10, false));
+    }
+
     private static Db openDb(ExamHelperProperties props) {
         Db db = new Db(props);
         db.init();

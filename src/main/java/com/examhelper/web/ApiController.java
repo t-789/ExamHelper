@@ -612,6 +612,9 @@ public class ApiController {
         resp.put("cancelRequested", control != null && control.cancelRequested());
         resp.put("cancelRequestedAt", control == null ? null : control.cancelRequestedAt());
         resp.put("rawBaselineTokens", db.rawBaselineTokens(task.courseId()));
+        resp.put("runningChapterIndices", generate.runningChapterIndices(id));
+        resp.put("chapterConcurrency", props.write() == null
+                ? 1 : Math.max(1, props.write().chapterConcurrency()));
         if (practiceRepository != null) {
             resp.put("practices", practiceRepository.listPractices(id).stream()
                     .map(item -> Map.of(

@@ -25,8 +25,19 @@ public record ExamHelperProperties(
             String modelPro,
             int timeoutSeconds,
             String mock,
-            int maxRetries
+            int maxRetries,
+            String thinking,
+            String reasoningEffort
     ) {
+        @ConstructorBinding
+        public Llm {
+        }
+
+        public Llm(String baseUrl, String apiKey, String modelFlash, String modelPro,
+                   int timeoutSeconds, String mock, int maxRetries) {
+            this(baseUrl, apiKey, modelFlash, modelPro, timeoutSeconds, mock, maxRetries,
+                    "auto", "low");
+        }
     }
 
     // maxOutputTokens/maxInputChars/maxChapters/taskTokenBudget 仅兼容旧装配参数，不再用于限额。
@@ -47,11 +58,33 @@ public record ExamHelperProperties(
     public record Retrieve(int maxChunksPerChapter) {
     }
 
-    public record Write(int maxOutputTokens, int maxInputChars) {
+    public record Write(int maxOutputTokens, int maxInputChars, int chapterConcurrency,
+                        long cacheWarmupMs) {
+        @ConstructorBinding
+        public Write {
+        }
+
+        public Write(int maxOutputTokens, int maxInputChars) {
+            this(maxOutputTokens, maxInputChars, 1, 0L);
+        }
+
+        public Write(int maxOutputTokens, int maxInputChars, int chapterConcurrency) {
+            this(maxOutputTokens, maxInputChars, chapterConcurrency, 0L);
+        }
     }
 
     public record Review(boolean llmEnabled, int maxRewrite, int contextChars,
-                         String llmSevereRules) {
+                         String llmSevereRules, boolean async, int maxHtmlChars,
+                         String thinking) {
+        @ConstructorBinding
+        public Review {
+        }
+
+        public Review(boolean llmEnabled, int maxRewrite, int contextChars,
+                      String llmSevereRules) {
+            this(llmEnabled, maxRewrite, contextChars, llmSevereRules,
+                    false, 24000, "disabled");
+        }
     }
 
     public record Quota(boolean enabled, int taskTokenBudget, int dailyTokenLimit,

@@ -50,7 +50,8 @@ import org.springframework.test.web.servlet.MvcResult;
         "examhelper.quota.enabled=false",
         "examhelper.review.llm-enabled=false",
         "examhelper.review.max-rewrite=0",
-        "examhelper.index.batch-size=1"
+        "examhelper.index.batch-size=1",
+        "examhelper.write.chapter-concurrency=1"
 })
 class TaskSoftTimeoutTest {
 

@@ -59,6 +59,11 @@ class GuideCitationTest {
         assertFalse(html.contains("\uFFFD"), "展示文本不应残留 U+FFFD");
         assertTrue(html.contains("id=\"unmastered-only\""), "独立 HTML 应包含只看未掌握筛选");
         assertTrue(html.contains("id=\"self-test-toggle\""), "独立 HTML 应包含自测模式切换");
+        assertTrue(html.contains("id=\"src-drawer\""), "独立 HTML 应包含原文出处侧栏弹窗");
+        assertTrue(html.contains("id=\"backlast\""), "独立 HTML 应包含返回上次位置按钮");
+        assertTrue(html.contains("返回上次位置"));
+        assertTrue(html.indexOf("id=\"backlast\"") < html.indexOf("id=\"backtop\""),
+                "返回上次位置应位于回到顶部上方");
         assertTrue(html.contains("@page { size: A4;"), "独立 HTML 应包含 PDF 导出分页样式");
     }
 

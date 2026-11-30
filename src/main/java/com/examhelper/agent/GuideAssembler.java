@@ -522,11 +522,70 @@ public class GuideAssembler {
             }
             footer.notes h2 { color: var(--text); font-size: 1.1rem; margin: 0 0 8px; }
             footer.notes h3 { color: var(--text); font-size: .95rem; margin: 12px 0 4px; }
-            #backtop {
-              position: fixed; right: 18px; bottom: 18px; background: var(--accent);
-              color: #fff; border-radius: 999px; padding: 8px 14px; text-decoration: none;
-              font-size: .85rem; box-shadow: 0 2px 8px rgba(0,0,0,.18);
+            .float-actions {
+              position: fixed; right: 18px; bottom: 18px; z-index: 40;
+              display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
             }
+            #backtop, #backlast {
+              background: var(--accent); color: #fff; border: 0; border-radius: 999px;
+              padding: 8px 14px; text-decoration: none; font: inherit; font-size: .85rem;
+              cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.18);
+            }
+            #backlast { background: #1e293b; }
+            #backlast:hover { background: #0f172a; }
+            .src-backdrop {
+              position: fixed; inset: 0; z-index: 60;
+              background: rgba(15, 23, 42, .38);
+              opacity: 0; pointer-events: none; transition: opacity .18s ease;
+            }
+            .src-backdrop.open { opacity: 1; pointer-events: auto; }
+            .src-drawer {
+              position: fixed; top: 0; right: 0; bottom: 0; z-index: 70;
+              width: min(460px, 92vw); background: var(--paper);
+              border-left: 1px solid var(--line);
+              box-shadow: -8px 0 28px rgba(15, 23, 42, .16);
+              display: flex; flex-direction: column;
+              transform: translateX(100%); transition: transform .2s ease;
+            }
+            .src-drawer.open { transform: translateX(0); }
+            .src-drawer-head {
+              display: flex; align-items: center; justify-content: space-between; gap: 12px;
+              padding: 14px 18px; border-bottom: 1px solid var(--line);
+            }
+            .src-drawer-head h2 { margin: 0; font-size: 1.05rem; }
+            .src-drawer-close {
+              border: 1px solid var(--line); background: #fff; color: var(--text);
+              border-radius: 8px; padding: 4px 10px; font: inherit; font-size: .85rem;
+              cursor: pointer;
+            }
+            .src-drawer-close:hover { border-color: var(--accent); color: var(--accent); }
+            .src-drawer-body {
+              flex: 1; overflow-y: auto; padding: 16px 18px; font-size: .92rem;
+            }
+            .src-drawer-body h3 { margin: 14px 0 6px; font-size: .92rem; color: var(--muted); }
+            .src-meta {
+              display: grid; grid-template-columns: 56px 1fr; gap: 6px 10px;
+              margin: 0 0 10px; padding: 10px 12px; background: #f8faf9;
+              border: 1px solid var(--line); border-radius: 8px; font-size: .88rem;
+            }
+            .src-meta dt { color: var(--muted); }
+            .src-meta dd { margin: 0; word-break: break-all; }
+            .src-pre {
+              white-space: pre-wrap; word-break: break-word; margin: 6px 0 0;
+              padding: 10px 12px; background: #f8faf9; border: 1px solid var(--line);
+              border-radius: 8px; font-family: inherit; font-size: .86rem; color: var(--text);
+            }
+            .src-drawer-foot {
+              padding: 12px 18px; border-top: 1px solid var(--line);
+              display: flex; justify-content: flex-end; gap: 8px; background: var(--paper);
+            }
+            .src-jump-btn {
+              border: 1px solid var(--line); background: #fff; color: var(--accent);
+              border-radius: 8px; padding: 6px 12px; font: inherit; font-size: .85rem;
+              cursor: pointer;
+            }
+            .src-jump-btn:hover { border-color: var(--accent); background: #f0fdfa; }
+            tr.src-highlight td { background: #ecfdf5 !important; transition: background .3s; }
             .hidden { display: none !important; }
             @media (max-width: 860px) {
               .layout { grid-template-columns: 1fr; padding: 16px; }
@@ -538,7 +597,7 @@ public class GuideAssembler {
               @page { size: A4; margin: 14mm 12mm; }
               body { background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
               header.top { border-bottom: 1px solid #cbd5e1; padding: 0 0 10px; margin-bottom: 12px; }
-              header.top .tools, nav.toc, #backtop, .topic-check, .self-test-hint { display: none !important; }
+              header.top .tools, nav.toc, .float-actions, #backtop, #backlast, .src-backdrop, .src-drawer, .topic-check, .self-test-hint { display: none !important; }
               .layout { display: block; max-width: none; padding: 0; }
               .section { border: 0; border-radius: 0; padding: 0 0 12px; margin-bottom: 14px; break-inside: auto; }
               .topic, .practice, .source-table tr { break-inside: avoid; page-break-inside: avoid; }
@@ -588,7 +647,7 @@ public class GuideAssembler {
                 {{BODY}}
                 <section class="section" id="sources">
                   <h2>出处索引</h2>
-                  <p class="chapter-lead">点击任一出处可回到正文；展开可查看该页抽取到的原文。</p>
+                  <p class="chapter-lead">点击正文中的出处标签可弹窗核对原文；展开下方条目亦可查看该页抽取到的原文。</p>
                   <div class="table-wrap">{{SOURCES}}</div>
                 </section>
               </main>
@@ -600,7 +659,21 @@ public class GuideAssembler {
                 {{MATERIAL_NOTES}}
               </div>
             </footer>
-            <a id="backtop" href="#top">回到顶部</a>
+            <div class="float-actions">
+              <button id="backlast" type="button" class="hidden">返回上次位置</button>
+              <a id="backtop" href="#top">回到顶部</a>
+            </div>
+            <div id="src-backdrop" class="src-backdrop" aria-hidden="true"></div>
+            <aside id="src-drawer" class="src-drawer" role="dialog" aria-modal="true" aria-labelledby="src-drawer-title" aria-hidden="true">
+              <div class="src-drawer-head">
+                <h2 id="src-drawer-title">原文出处</h2>
+                <button id="src-drawer-close" type="button" class="src-drawer-close">关闭</button>
+              </div>
+              <div id="src-drawer-body" class="src-drawer-body"></div>
+              <div class="src-drawer-foot">
+                <button id="src-jump-table" type="button" class="src-jump-btn">定位到底部出处索引 →</button>
+              </div>
+            </aside>
             <script>
             (function () {
               var q = document.getElementById('q');
@@ -724,6 +797,176 @@ public class GuideAssembler {
                   document.querySelectorAll('details.practice-solution').forEach(function (d) {
                     d.open = !selfTest;
                   });
+                });
+              }
+
+              var backlastBtn = document.getElementById('backlast');
+              var srcBackdrop = document.getElementById('src-backdrop');
+              var srcDrawer = document.getElementById('src-drawer');
+              var srcTitle = document.getElementById('src-drawer-title');
+              var srcBody = document.getElementById('src-drawer-body');
+              var srcCloseBtn = document.getElementById('src-drawer-close');
+              var srcJumpBtn = document.getElementById('src-jump-table');
+              var lastScrollY = null;
+              var drawerReturnScrollY = null;
+              var lastTrigger = null;
+              var activeTargetId = '';
+
+              function showBackLast(scrollY) {
+                lastScrollY = scrollY;
+                if (backlastBtn) backlastBtn.classList.remove('hidden');
+              }
+
+              if (backlastBtn) {
+                backlastBtn.addEventListener('click', function () {
+                  if (lastScrollY !== null) {
+                    window.scrollTo({ top: lastScrollY, behavior: 'smooth' });
+                    lastScrollY = null;
+                  }
+                  backlastBtn.classList.add('hidden');
+                });
+              }
+
+              document.querySelectorAll('nav.toc a[href^="#"]').forEach(function (tocLink) {
+                tocLink.addEventListener('click', function () {
+                  showBackLast(window.scrollY || window.pageYOffset || 0);
+                });
+              });
+
+              function closeSrcDrawer(restoreFocus) {
+                if (srcBackdrop) {
+                  srcBackdrop.classList.remove('open');
+                  srcBackdrop.setAttribute('aria-hidden', 'true');
+                }
+                if (srcDrawer) {
+                  srcDrawer.classList.remove('open');
+                  srcDrawer.setAttribute('aria-hidden', 'true');
+                }
+                if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
+                  lastTrigger.focus();
+                }
+              }
+
+              function renderDrawerFromRow(row, isPractice) {
+                if (!srcBody) return;
+                while (srcBody.firstChild) srcBody.removeChild(srcBody.firstChild);
+                var cells = row.querySelectorAll('td');
+                var fileText = cells[0] ? (cells[0].textContent || '').trim() : '未知文件';
+                var locText = cells[1] ? (cells[1].textContent || '').trim() : '位置未知';
+                if (srcTitle) {
+                  srcTitle.textContent = isPractice ? '题库原文出处' : '原文出处';
+                }
+
+                var meta = document.createElement('dl');
+                meta.className = 'src-meta';
+                var dtFile = document.createElement('dt');
+                dtFile.textContent = '文件';
+                var ddFile = document.createElement('dd');
+                ddFile.textContent = fileText;
+                var dtLoc = document.createElement('dt');
+                dtLoc.textContent = '位置';
+                var ddLoc = document.createElement('dd');
+                ddLoc.textContent = locText;
+                meta.appendChild(dtFile);
+                meta.appendChild(ddFile);
+                meta.appendChild(dtLoc);
+                meta.appendChild(ddLoc);
+                srcBody.appendChild(meta);
+
+                var summaryEl = row.querySelector('.source-summary');
+                var kpEls = row.querySelectorAll('.kp-tag');
+                if (summaryEl || (kpEls && kpEls.length)) {
+                  var hSummary = document.createElement('h3');
+                  hSummary.textContent = '本页摘要';
+                  srcBody.appendChild(hSummary);
+                  if (summaryEl) {
+                    var pSummary = document.createElement('p');
+                    pSummary.textContent = summaryEl.textContent || '';
+                    srcBody.appendChild(pSummary);
+                  }
+                  if (kpEls && kpEls.length) {
+                    var tagWrap = document.createElement('div');
+                    tagWrap.className = 'kp-tags';
+                    kpEls.forEach(function (kp) {
+                      var tag = document.createElement('span');
+                      tag.className = 'kp-tag';
+                      tag.textContent = kp.textContent || '';
+                      tagWrap.appendChild(tag);
+                    });
+                    srcBody.appendChild(tagWrap);
+                  }
+                }
+
+                var hRaw = document.createElement('h3');
+                hRaw.textContent = isPractice ? '完整题目原文' : '原文片段';
+                srcBody.appendChild(hRaw);
+
+                var noteEl = row.querySelector('.note');
+                if (noteEl) {
+                  var pNote = document.createElement('p');
+                  pNote.className = 'note';
+                  pNote.textContent = noteEl.textContent || '';
+                  srcBody.appendChild(pNote);
+                }
+
+                var preEl = row.querySelector('pre');
+                var pre = document.createElement('pre');
+                pre.className = 'src-pre';
+                pre.textContent = preEl ? (preEl.textContent || '') : '该出处没有可展示的原文。';
+                srcBody.appendChild(pre);
+              }
+
+              document.querySelectorAll('a.src[href^="#src-"]').forEach(function (link) {
+                link.addEventListener('click', function (ev) {
+                  var href = link.getAttribute('href') || '';
+                  var targetId = href.slice(1);
+                  var row = targetId ? document.getElementById(targetId) : null;
+                  if (!row || !srcDrawer) {
+                    showBackLast(window.scrollY || window.pageYOffset || 0);
+                    return;
+                  }
+                  ev.preventDefault();
+                  drawerReturnScrollY = window.scrollY || window.pageYOffset || 0;
+                  lastTrigger = link;
+                  activeTargetId = targetId;
+                  renderDrawerFromRow(row, targetId.indexOf('src-p-') === 0);
+                  if (srcBackdrop) {
+                    srcBackdrop.classList.add('open');
+                    srcBackdrop.setAttribute('aria-hidden', 'false');
+                  }
+                  srcDrawer.classList.add('open');
+                  srcDrawer.setAttribute('aria-hidden', 'false');
+                  if (srcCloseBtn) srcCloseBtn.focus();
+                });
+              });
+
+              if (srcCloseBtn) {
+                srcCloseBtn.addEventListener('click', function () { closeSrcDrawer(true); });
+              }
+              if (srcBackdrop) {
+                srcBackdrop.addEventListener('click', function () { closeSrcDrawer(true); });
+              }
+              document.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Escape' && srcDrawer && srcDrawer.classList.contains('open')) {
+                  closeSrcDrawer(true);
+                }
+              });
+              if (srcJumpBtn) {
+                srcJumpBtn.addEventListener('click', function () {
+                  var target = activeTargetId ? document.getElementById(activeTargetId) : null;
+                  var returnY = drawerReturnScrollY !== null
+                    ? drawerReturnScrollY : (window.scrollY || window.pageYOffset || 0);
+                  closeSrcDrawer(false);
+                  if (target) {
+                    showBackLast(returnY);
+                    var details = target.querySelector('details');
+                    if (details) details.open = true;
+                    document.querySelectorAll('tr.src-highlight').forEach(function (el) {
+                      el.classList.remove('src-highlight');
+                    });
+                    target.classList.add('src-highlight');
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }
                 });
               }
             })();

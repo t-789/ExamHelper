@@ -251,6 +251,34 @@ export default {
         memory: '普通纯文本摘要'
       });
       equal(textOf(fallbackRow).includes('普通纯文本摘要'), true);
+    }],
+    ['并行任务展示多章生成中计数与全课知识骨架折叠面板', async () => {
+      const host = document.createElement('main');
+      await renderTask({
+        host,
+        route: { params: { id: 't-par' } },
+        polling: { start: () => {} },
+        api: {
+          get: async () => ({
+            task: { id: 't-par', courseId: 'c1', status: 'RUNNING' },
+            sections: [],
+            runningChapterIndices: [0, 1, 2],
+            plan: {
+              globalSkeleton: '- 第一章 绪论：基本概念\n- 第二章 线性表：链表与顺序表',
+              chapters: PLAN.chapters
+            },
+            tokens: { promptTokens: 0, completionTokens: 0 }
+          })
+        }
+      });
+      const text = textOf(host);
+      equal(text.includes('3 章并行生成中'), true);
+      equal(text.includes('全课知识骨架'), true);
+      equal(text.includes('第一章 绪论：基本概念'), true);
+      const runningChapters = host.querySelectorAll('div')
+        .filter(node => String(node.className || '').includes('chapter-item')
+          && textOf(node).includes('生成中'));
+      equal(runningChapters.length, 3);
     }]
   ]
 };

@@ -250,6 +250,9 @@ function detailFingerprint(detail, view) {
     retrying: !!view.retrying,
     softTimeout,
     sections: sections.map(s => [s.idx, s.chapter, s.inputTokens || 0, s.outputTokens || 0, s.memory || '']),
+    runningChapterIndices: Array.isArray(detail && detail.runningChapterIndices)
+      ? detail.runningChapterIndices : [],
+    globalSkeleton: (detail && detail.plan && detail.plan.globalSkeleton) || '',
     planChapters: Array.isArray(detail && detail.plan && detail.plan.chapters)
       ? detail.plan.chapters.map(c => c.chapter || c.title || '') : [],
     tracesCount: traces.length,
@@ -269,7 +272,16 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories, openPa
   const canOpenGuide = task.status === 'DONE' || sections.length > 0;
 
   const chapterHost = h('section', { className: 'card' });
-  renderChapters(chapterHost, plan, sections, task.status, task.stopReason, openMemories);
+  renderChapters(
+    chapterHost,
+    plan,
+    sections,
+    task.status,
+    task.stopReason,
+    openMemories,
+    detail.runningChapterIndices,
+    openPanels
+  );
 
   const traceHost = h('section', { className: 'card' });
   renderAgentTrace(traceHost, detail, openPanels);

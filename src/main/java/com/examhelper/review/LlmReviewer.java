@@ -26,7 +26,8 @@ public class LlmReviewer {
     private static final Set<String> KNOWN_RULES = Set.of(
             "CITATION_NOT_SUPPORTED", "FORMULA_MISSING_CONDITION",
             "ANSWER_QUESTIONABLE", "STRUCTURE_WEAK");
-    private static final int MAX_HTML_CHARS = 6000;
+    private static final int DEFAULT_MAX_HTML_CHARS = 24000;
+    private static final int MAX_TOTAL_EXCERPT_CHARS = 6000;
 
     private static final String SYSTEM = """
             你是复习资料的质检员。只做检查，不改写、不补充、不输出 HTML。
@@ -35,7 +36,7 @@ public class LlmReviewer {
             - CITATION_NOT_SUPPORTED：引用内容不能支撑该结论，或结论与材料不一致
             - FORMULA_MISSING_CONDITION：公式缺少适用条件或前提
             - ANSWER_QUESTIONABLE：练习题或答案存在明显错误
-            - STRUCTURE_WEAK：知识点结构缺失、逻辑断裂或章节应付了事
+            - STRUCTURE_WEAK：知识点结构缺失、逻辑断裂或章节应付了事（若正文末尾注明因长度限制仅传节选，切勿将此节选截断误判为内容不完整）
             只输出一个 JSON 对象：{"findings":[{"rule":"CITATION_NOT_SUPPORTED","slot":"S2","message":"不超过80字的中文说明"}]}
             slot 为涉及的槽位（没有则留空字符串）。没有问题时输出 {"findings":[]}。
             不要输出解释、Markdown 或代码块。
@@ -61,8 +62,25 @@ public class LlmReviewer {
                                       Function<String, ChunkRow> chunkLookup,
                                       Function<String, DocumentRow> docLookup,
                                       int contextChars, Set<String> severeRules) {
+        return review(userId, taskId, chapter, html, slotToChunk, chunkLookup, docLookup,
+                contextChars, DEFAULT_MAX_HTML_CHARS, severeRules);
+    }
+
+    /**
+     * @param slotToChunk 本章槽位到 chunkId 的映射
+     * @param contextChars 每条被引材料送入的摘录长度
+     * @param maxHtmlChars 送入复核的最大正文字符数
+     * @param severeRules 需要升级为致命的 LLM 规则
+     */
+    public List<ReviewFinding> review(String userId, String taskId, String chapter, String html,
+                                      Map<String, String> slotToChunk,
+                                      Function<String, ChunkRow> chunkLookup,
+                                      Function<String, DocumentRow> docLookup,
+                                      int contextChars, int maxHtmlChars,
+                                      Set<String> severeRules) {
         String system = SYSTEM;
-        String user = buildUser(chapter, html, slotToChunk, chunkLookup, docLookup, contextChars);
+        String user = buildUser(chapter, html, slotToChunk, chunkLookup, docLookup,
+                contextChars, maxHtmlChars);
         LlmClient.LlmResult result = llm.chat(userId, taskId, AGENT, chapter, "flash",
                 system, user, true);
         return parse(result.content(), severeRules);
@@ -70,16 +88,21 @@ public class LlmReviewer {
 
     private String buildUser(String chapter, String html, Map<String, String> slotToChunk,
                              Function<String, ChunkRow> chunkLookup,
-                             Function<String, DocumentRow> docLookup, int contextChars) {
+                             Function<String, DocumentRow> docLookup,
+                             int contextChars, int maxHtmlChars) {
         String body = html == null ? "" : html;
-        if (body.length() > MAX_HTML_CHARS) {
-            body = body.substring(0, MAX_HTML_CHARS) + "…";
+        int htmlLimit = maxHtmlChars > 0 ? maxHtmlChars : DEFAULT_MAX_HTML_CHARS;
+        if (body.length() > htmlLimit) {
+            body = body.substring(0, htmlLimit)
+                    + "\n\n（注意：因长度限制，以上仅为本章前 " + htmlLimit
+                    + " 字符节选，切勿将此截断误判为章节内容不完整）";
         }
         int limit = Math.max(80, contextChars);
         StringBuilder sb = new StringBuilder();
         sb.append("本章：").append(chapter).append("\n\n本章正文 HTML：\n").append(body).append("\n");
         sb.append("\n被引用材料摘录（仅限本章）：\n");
         Set<String> rendered = new LinkedHashSet<>();
+        int totalExcerptChars = 0;
         for (String slot : slotToChunk.keySet()) {
             if (!body.contains("[" + slot + "]")) {
                 continue;
@@ -89,12 +112,20 @@ public class LlmReviewer {
                 continue;
             }
             DocumentRow doc = docLookup.apply(chunk.documentId());
-            sb.append("\n[").append(slot).append("] 《")
-                    .append(doc == null ? "未知文件" : doc.relPath())
-                    .append("》第 ").append(chunk.locStart()).append(" ")
-                    .append(PromptBuilder.locUnit(chunk.locKind())).append("\n");
             String text = chunk.text() == null ? "" : chunk.text();
-            sb.append(text.length() > limit ? text.substring(0, limit) + "…" : text).append("\n");
+            String excerpt = text.length() > limit ? text.substring(0, limit) + "…" : text;
+            String block = "\n[" + slot + "] 《"
+                    + (doc == null ? "未知文件" : doc.relPath())
+                    + "》第 " + chunk.locStart() + " "
+                    + PromptBuilder.locUnit(chunk.locKind()) + "\n"
+                    + excerpt + "\n";
+            if (totalExcerptChars > 0
+                    && totalExcerptChars + block.length() > MAX_TOTAL_EXCERPT_CHARS) {
+                sb.append("\n（其余被引材料摘录因总长度限制省略，仅对以上主要被引片段核对）\n");
+                break;
+            }
+            sb.append(block);
+            totalExcerptChars += block.length();
         }
         return sb.toString();
     }

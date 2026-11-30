@@ -56,4 +56,26 @@ class MemoryCompressorTest {
         assertEquals(1, memory.concepts().size());
         assertTrue(memory.concepts().get(0).contains("条件概率"));
     }
+
+    @Test
+    void keepsInlineTagsIntactDropsEmptyTrapLabelsAndDeduplicates() {
+        String html = """
+                <h2>第三章 多元随机变量</h2>
+                <h3>联合分布</h3>
+                <p>材料边界说明：本次没有提供第一章材料。</p>
+                <ul>
+                  <li><strong>公式</strong>：\\(F(x,y)=P\\{X\\le x, Y\\le y\\}\\)</li>
+                  <li><strong>易错点</strong>：互斥不等于独立</li>
+                  <li><strong>常见易错</strong></li>
+                  <li><strong>易错点</strong></li>
+                  <li><strong>易错点</strong>：互斥不等于独立</li>
+                </ul>
+                """;
+        MemoryCompressor.SectionMemory memory = MemoryCompressor.compress(
+                "第三章", html, "摘要", List.of("S1", "S2", "S1", "S2"));
+
+        assertEquals(List.of("公式：\\(F(x,y)=P\\{X\\le x, Y\\le y\\}\\)"), memory.formulas());
+        assertEquals(List.of("易错点：互斥不等于独立"), memory.traps());
+        assertEquals(List.of("S1", "S2"), memory.citations());
+    }
 }

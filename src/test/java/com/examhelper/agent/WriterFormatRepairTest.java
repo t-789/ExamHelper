@@ -71,11 +71,39 @@ class WriterFormatRepairTest {
             assertTrue(Files.readString(Path.of(task.outputPath())).contains(FORMULA));
             var request = Json.MAPPER.readTree(f.stub.requestBodies().get(1));
             assertTrue(request.path("messages").get(1).path("content").asText()
-                    .contains("【JSON 格式修正】"));
-            assertEquals("json_object", request.path("response_format").path("type").asText());
+                    .contains("【输出格式修正】"));
+            assertFalse(request.has("response_format"));
             assertEquals(0, f.db.getTaskRewriteCount(task.id()), "格式修复不占用内容质检重写次数");
             assertTrue(f.db.listTaskEvents(task.id()).stream()
                     .anyMatch(e -> "WRITER_FORMAT_REPAIRED".equals(e.message())));
+        }
+    }
+
+    @Test
+    void sectionedProtocolWithRawLatexSucceedsInSingleCall() throws Exception {
+        String sectioned = """
+                <<<CONTENT>>>
+                ## 第一章 质点运动学
+                ### [必会] 速度
+                - 定义：\\(v=\\frac{dx}{dt}+\\beta+\\theta\\)
+                \\[\\vec{a}=d\\vec{v}/dt\\] [S1]
+                <<<MEMORY>>>
+                速度定义与加速度
+                <<<CITATIONS>>>
+                ["S1"]
+                <<<PRACTICES>>>
+                []
+                """;
+        try (Fixture f = fixture()) {
+            f.stub.content(sectioned);
+            TaskRow task = f.generate();
+            assertEquals("DONE", task.status(), task.error());
+            assertEquals(1, f.stub.calls());
+            String html = f.db.listSections(task.id()).getFirst().html();
+            assertTrue(html.contains("<span class=\"badge must\">必会</span>"), html);
+            assertTrue(html.contains("\\(v=\\frac{dx}{dt}+\\beta+\\theta\\)"), html);
+            assertTrue(html.contains("\\[\\vec{a}=d\\vec{v}/dt\\]"), html);
+            assertTrue(Files.readString(Path.of(task.outputPath())).contains("必会"));
         }
     }
 

@@ -30,6 +30,11 @@ public class PracticeGenerationService {
 
     public Pack pack(String courseId, String chapter, PracticeRequirement requirement,
                      String taskId) {
+        return pack(courseId, chapter, requirement, taskId, Set.of());
+    }
+
+    public Pack pack(String courseId, String chapter, PracticeRequirement requirement,
+                     String taskId, Set<String> extraExcludedFamilies) {
         if (requirement == null || requirement.mode() == com.examhelper.model.DomainEnums.PracticeMode.NONE) {
             return new Pack("EMPTY", 0, List.of(), List.of(), Map.of());
         }
@@ -38,7 +43,10 @@ public class PracticeGenerationService {
         List<QuestionUnit> units = repository.listUnits(courseId, revision);
         Map<String, DocumentRow> documents = new LinkedHashMap<>();
         db.listDocuments(courseId).forEach(document -> documents.put(document.id(), document));
-        Set<String> used = repository.usedFamilies(taskId);
+        Set<String> used = new java.util.LinkedHashSet<>(repository.usedFamilies(taskId));
+        if (extraExcludedFamilies != null) {
+            used.addAll(extraExcludedFamilies);
+        }
         List<PracticeCandidateRetriever.Candidate> candidates =
                 retriever.retrieve(chapter, units, documents, used);
         int desired = desired(requirement);

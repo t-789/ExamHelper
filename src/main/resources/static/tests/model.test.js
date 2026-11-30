@@ -91,6 +91,18 @@ export default {
       equal(chapters.filter(item => item.state === 'RUNNING').length, 1);
       equal(chapters[0].inputTokens, 10);
     }],
+    ['按章投影：并发 runningIndices 多章同时投影为生成中', () => {
+      const plan = { chapters: [
+        { idx: 0, title: '第一章' },
+        { idx: 1, title: '第二章' },
+        { idx: 2, title: '第三章' },
+        { idx: 3, title: '第四章' }
+      ] };
+      const sections = [{ idx: 1, chapter: '第二章', inputTokens: 10, outputTokens: 5 }];
+      const chapters = projectChapters(plan, sections, 'RUNNING', '', [0, 1, 2, 3]);
+      deepEqual(chapters.map(item => item.state), ['RUNNING', 'DONE', 'RUNNING', 'RUNNING']);
+      deepEqual(chapters.map(item => item.label), ['生成中', '已完成', '生成中', '生成中']);
+    }],
     ['按章投影：终态不残留 RUNNING', () => {
       const plan = { chapters: [{ idx: 0, title: 'A' }, { idx: 1, title: 'B' }] };
       const chapters = projectChapters(plan, [], 'DONE');

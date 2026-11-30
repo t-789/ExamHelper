@@ -109,6 +109,7 @@ public class LlmClient {
         if (jsonMode) {
             body.putObject("response_format").put("type", "json_object");
         }
+        applyThinking(body, agent);
         String requestId = Json.id();
         int maxRetries = Math.max(1, props.llm().maxRetries());
         Exception last = null;
@@ -148,11 +149,16 @@ public class LlmClient {
                 int prompt = usage.path("prompt_tokens").asInt(0);
                 int completion = usage.path("completion_tokens").asInt(0);
                 int cacheHit = usage.path("prompt_cache_hit_tokens").asInt(0);
+                int reasoning = usage.path("completion_tokens_details").path("reasoning_tokens").asInt(0);
+                if (reasoning == 0) {
+                    reasoning = usage.path("reasoning_tokens").asInt(0);
+                }
                 trace(userId, indexRunId, taskId, agent, model, chapter, prompt, cacheHit, completion,
                         latency, true, null, requestId);
-                log.info("LLM {}#{} model={} chapter={} prompt={} cacheHit={} completion={} finish={} {}ms",
+                log.info("LLM {}#{} model={} chapter={} prompt={} cacheHit={} completion={} reasoning={} contentChars={} finish={} {}ms",
                         agent, callSeq.incrementAndGet(), model, chapter, prompt, cacheHit,
-                        completion, finishReason.isEmpty() ? "unknown" : finishReason, latency);
+                        completion, reasoning, content.length(),
+                        finishReason.isEmpty() ? "unknown" : finishReason, latency);
                 if ("length".equals(finishReason)) {
                     throw new ModelLimitException("MODEL_OUTPUT_LIMIT",
                             "模型服务截断输出（finish_reason=length）；应用未设置单次输出 token 上限");
@@ -178,6 +184,63 @@ public class LlmClient {
         }
         throw new LlmUnavailableException("LLM 调用失败: "
                 + (last == null ? "unknown" : last.getMessage()), last);
+    }
+
+    private void applyThinking(ObjectNode body, String agent) {
+        String globalThinking = norm(props.llm() == null ? null : props.llm().thinking());
+        String globalEffort = norm(props.llm() == null ? null : props.llm().reasoningEffort());
+        if ("Reviewer".equals(agent) && props.review() != null) {
+            String reviewThinking = norm(props.review().thinking());
+            if (!reviewThinking.isEmpty() && !"auto".equals(reviewThinking)
+                    && !"inherit".equals(reviewThinking)) {
+                if ("omit".equals(reviewThinking)) {
+                    return;
+                }
+                if (isDisabledValue(reviewThinking)) {
+                    body.putObject("thinking").put("type", "disabled");
+                    return;
+                }
+                if (isEffortLevel(reviewThinking)) {
+                    body.putObject("thinking").put("type", "enabled");
+                    body.put("reasoning_effort", reviewThinking);
+                    return;
+                }
+                if ("enabled".equals(reviewThinking) || "true".equals(reviewThinking)) {
+                    body.putObject("thinking").put("type", "enabled");
+                    if (isEffortLevel(globalEffort)) {
+                        body.put("reasoning_effort", globalEffort);
+                    }
+                    return;
+                }
+            }
+        }
+        if ("omit".equals(globalThinking)) {
+            return;
+        }
+        if (isDisabledValue(globalThinking) || isDisabledValue(globalEffort)) {
+            body.putObject("thinking").put("type", "disabled");
+            return;
+        }
+        if (isEffortLevel(globalEffort)) {
+            body.putObject("thinking").put("type", "enabled");
+            body.put("reasoning_effort", globalEffort);
+            return;
+        }
+        if ("enabled".equals(globalThinking) || "true".equals(globalThinking)) {
+            body.putObject("thinking").put("type", "enabled");
+        }
+    }
+
+    private static String norm(String s) {
+        return s == null ? "" : s.strip().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static boolean isDisabledValue(String s) {
+        return "disabled".equals(s) || "off".equals(s) || "none".equals(s) || "false".equals(s);
+    }
+
+    private static boolean isEffortLevel(String s) {
+        return "low".equals(s) || "medium".equals(s) || "high".equals(s) || "max".equals(s);
     }
 
     private void trace(String userId, String indexRunId, String taskId, String agent,

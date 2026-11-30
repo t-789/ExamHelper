@@ -15,7 +15,12 @@ import java.util.regex.Pattern;
 public final class MemoryCompressor {
 
     private static final Pattern H3 = Pattern.compile("(?is)<h3[^>]*>(.*?)</h3>");
+    private static final Pattern BLOCK_TAG = Pattern.compile(
+            "(?is)</?(?:p|li|tr|td|th|h[1-6]|div|article|section|blockquote|ul|ol|table|thead|tbody|hr)\\b[^>]*>|<br\\s*/?>");
     private static final Pattern TAG = Pattern.compile("(?s)<[^>]+>");
+    private static final Pattern LEADING_NOISE = Pattern.compile("^[：:·•\\s]+");
+    private static final Pattern PURE_TRAP_LABEL = Pattern.compile(
+            "^(?:常见)?(?:易错点?|易错提示|易错辨析|注意事项?|陷阱)[：:]*$");
 
     public record SectionMemory(
             String chapter,
@@ -49,17 +54,20 @@ public final class MemoryCompressor {
             concepts.add(memory.length() > 40 ? memory.substring(0, 40) : memory);
         }
 
-        List<String> formulas = new ArrayList<>();
-        List<String> traps = new ArrayList<>();
-        for (String raw : TAG.matcher(text).replaceAll("\n").split("\n")) {
-            String line = raw.strip();
-            if (line.isEmpty()) {
+        Set<String> formulas = new LinkedHashSet<>();
+        Set<String> traps = new LinkedHashSet<>();
+        String plain = TAG.matcher(BLOCK_TAG.matcher(text).replaceAll("\n")).replaceAll("");
+        for (String raw : plain.split("\n")) {
+            String line = LEADING_NOISE.matcher(raw.replaceAll("\\s+", " ").strip())
+                    .replaceFirst("").strip();
+            if (line.isEmpty() || isMetaLine(line)) {
                 continue;
             }
             if (formulas.size() < 6 && (line.contains("=") || line.contains("公式"))) {
                 formulas.add(trim(line, 60));
             }
-            if (traps.size() < 4 && (line.contains("易错") || line.contains("注意")
+            if (traps.size() < 4 && !PURE_TRAP_LABEL.matcher(line).matches()
+                    && (line.contains("易错") || line.contains("注意")
                     || line.contains("陷阱"))) {
                 traps.add(trim(line, 60));
             }
@@ -68,8 +76,17 @@ public final class MemoryCompressor {
         if (memory != null && !memory.isBlank()) {
             carry.add(trim(memory.strip(), 120));
         }
-        return new SectionMemory(chapter, new ArrayList<>(concepts), formulas, traps,
-                List.of(), carry, citations == null ? List.of() : new ArrayList<>(citations));
+        List<String> uniqueCitations = citations == null
+                ? List.of() : new ArrayList<>(new LinkedHashSet<>(citations));
+        return new SectionMemory(chapter, new ArrayList<>(concepts), new ArrayList<>(formulas),
+                new ArrayList<>(traps), List.of(), carry, uniqueCitations);
+    }
+
+    private static boolean isMetaLine(String line) {
+        return line.contains("材料边界说明")
+                || line.contains("本次没有提供")
+                || line.contains("本次材料未覆盖")
+                || line.contains("全课定位");
     }
 
     /** 渲染为紧凑文本，供下一章提示词使用；总长受 maxChars 限制。 */

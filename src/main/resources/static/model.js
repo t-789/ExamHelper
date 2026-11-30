@@ -221,12 +221,19 @@ function notGeneratedLabel(stopReason) {
   return '未生成';
 }
 
-export function projectChapters(plan, sections, taskStatus, stopReason = '') {
+export function projectChapters(plan, sections, taskStatus, stopReason = '', runningIndices = null) {
   const chapters = Array.isArray(plan && plan.chapters) ? plan.chapters : [];
   const list = Array.isArray(sections) ? sections : [];
   const sectionByChapter = new Map();
+  const sectionByIdx = new Map();
+  let hasExplicitIdx = false;
   for (const section of list) {
-    if (section && section.chapter) sectionByChapter.set(String(section.chapter), section);
+    if (!section) continue;
+    if (section.chapter) sectionByChapter.set(String(section.chapter), section);
+    if (section.idx !== undefined && section.idx !== null && Number.isFinite(Number(section.idx))) {
+      hasExplicitIdx = true;
+      sectionByIdx.set(Number(section.idx), section);
+    }
   }
   const ordered = chapters
     .map((chapter, index) => ({
@@ -239,16 +246,30 @@ export function projectChapters(plan, sections, taskStatus, stopReason = '') {
   const normalizedStatus = normalizeTaskStatus(taskStatus);
   const titleCount = new Map();
   ordered.forEach(item => titleCount.set(item.title, (titleCount.get(item.title) || 0) + 1));
+  const runningSet = new Set(
+    Array.isArray(runningIndices)
+      ? runningIndices.map(n => Number(n)).filter(Number.isFinite)
+      : []
+  );
   let nextPending = -1;
   const projected = ordered.map((item, order) => {
     const uniqueTitle = titleCount.get(item.title) === 1;
-    const section = (uniqueTitle ? sectionByChapter.get(item.title) : null) || list[item.idx] || null;
+    const section = sectionByIdx.get(item.idx)
+      || (uniqueTitle ? sectionByChapter.get(item.title) : null)
+      || (!hasExplicitIdx ? list[item.idx] : null)
+      || null;
     let state;
     if (section) {
       state = 'DONE';
-    } else if (normalizedStatus === 'RUNNING' && nextPending === -1) {
-      nextPending = order;
-      state = 'RUNNING';
+    } else if (normalizedStatus === 'RUNNING') {
+      if (runningSet.size > 0) {
+        state = runningSet.has(item.idx) ? 'RUNNING' : 'PENDING';
+      } else if (nextPending === -1) {
+        nextPending = order;
+        state = 'RUNNING';
+      } else {
+        state = 'PENDING';
+      }
     } else {
       state = 'PENDING';
     }

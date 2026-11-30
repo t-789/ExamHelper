@@ -34,6 +34,7 @@ import com.examhelper.review.ReviewRules;
 import com.examhelper.store.Db;
 import com.examhelper.util.Json;
 import com.examhelper.web.ApiException;
+import com.examhelper.write.MarkdownMathRenderer;
 import com.examhelper.write.MemoryCompressor;
 import com.examhelper.write.MemoryCompressor.SectionMemory;
 import com.examhelper.write.PromptBuilder;
@@ -43,13 +44,21 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -101,6 +110,8 @@ public class GenerateService {
     private final PracticeReviewRules practiceReviewRules = new PracticeReviewRules();
     private final java.util.concurrent.ExecutorService executor;
     private final Set<String> executingTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Set<Integer>> runningChapters =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CourseIndexConsistencyService consistencyService;
@@ -193,6 +204,28 @@ public class GenerateService {
 
     public boolean isExecuting(String taskId) {
         return executingTasks.contains(taskId);
+    }
+
+    public List<Integer> runningChapterIndices(String taskId) {
+        Set<Integer> indices = runningChapters.get(taskId);
+        if (indices == null || indices.isEmpty()) {
+            return List.of();
+        }
+        List<Integer> sorted = new ArrayList<>(indices);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    private void markChapterRunning(String taskId, int idx) {
+        runningChapters.computeIfAbsent(taskId,
+                k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(idx);
+    }
+
+    private void unmarkChapterRunning(String taskId, int idx) {
+        Set<Integer> indices = runningChapters.get(taskId);
+        if (indices != null) {
+            indices.remove(idx);
+        }
     }
 
     /** 使用原确认计划续跑，不重新规划，不重算或删除已提交章节。 */
@@ -605,10 +638,18 @@ public class GenerateService {
     }
 
     private String planJson(Plan plan, List<String> warnings, PlanSpec spec) {
+        return planJson(plan, warnings, spec, "");
+    }
+
+    private String planJson(Plan plan, List<String> warnings, PlanSpec spec,
+                            String globalSkeleton) {
         ObjectNode root = Json.MAPPER.createObjectNode();
         root.put("mode", plan.mode());
         root.put("depth", spec == null ? "standard" : spec.depth());
         root.put("needPractice", spec != null && spec.needPractice());
+        if (globalSkeleton != null && !globalSkeleton.isBlank()) {
+            root.put("globalSkeleton", globalSkeleton);
+        }
         ArrayNode arr = root.putArray("chapters");
         for (PlanChapter c : plan.chapters()) {
             ObjectNode node = arr.addObject();
@@ -703,8 +744,12 @@ public class GenerateService {
         }
         StringBuilder text = new StringBuilder();
         List<String> names = chapterNames == null ? List.of() : chapterNames;
-        if (!names.isEmpty()) {
-            text.append("本次只生成以下章节：").append(String.join("、", names)).append("。\n");
+        if (names.size() > 1) {
+            text.append("整份复习指南共涵盖以下 ").append(names.size())
+                    .append(" 章（系统分章独立编写，本次调用仅编写当前指定章）：")
+                    .append(String.join("、", names)).append("。\n");
+        } else if (names.size() == 1) {
+            text.append("本次只生成以下章节：").append(names.get(0)).append("。\n");
         }
         text.append("内容深度：").append(switch (spec.depth()) {
             case "brief" -> "速览";
@@ -754,15 +799,16 @@ public class GenerateService {
             Map<String, List<String>> kpByChunk = db.chunkKnowledgePointsByCourse(task.courseId());
 
             List<SectionMemory> memories = new ArrayList<>();
-            List<String> warnings = new ArrayList<>();
-            int llmSections = 0;
-            int rewriteCount = db.getTaskRewriteCount(taskId);
+            List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+            AtomicInteger llmSections = new AtomicInteger();
+            AtomicInteger rewriteCounter = new AtomicInteger(db.getTaskRewriteCount(taskId));
             int maxRewrite = props.review() == null ? 0 : Math.max(0, props.review().maxRewrite());
             boolean partial = false;
             String stopReason = null;
             Map<Integer, SectionRow> saved = db.listSections(taskId).stream()
                     .collect(Collectors.toMap(SectionRow::idx, s -> s));
 
+            List<Integer> pendingIndices = new ArrayList<>();
             for (int i = 0; i < plan.chapters().size(); i++) {
                 SectionRow previous = saved.get(i);
                 if (previous != null) {
@@ -779,185 +825,389 @@ public class GenerateService {
                                 previous.memory(), citedSlots(previous.html()));
                     }
                     memories.add(restored);
-                    if (previous.inputTokens() > 0) llmSections++;
+                    if (previous.inputTokens() > 0) llmSections.incrementAndGet();
                     continue;
-                }
-                String candidate = taskStopCandidate(taskId, ownerId);
-                if (candidate != null) {
-                    partial = true;
-                    stopReason = candidate;
-                    warnings.add(stopWarning(candidate));
-                    recordStopEvent(taskId, candidate);
-                    break;
                 }
                 PlanChapter cp = plan.chapters().get(i);
-                List<ChunkRow> chunks = resolveChunks(cp.chunkIds());
-                if (chunks.isEmpty()) {
-                    continue;
+                if (!resolveChunks(cp.chunkIds()).isEmpty()) {
+                    pendingIndices.add(i);
                 }
+            }
+
+            // 按章序预分配题库家族，防止并发生成时多章抽中同一道题
+            Set<String> reservedFamilies = new HashSet<>(practiceRepository.usedFamilies(taskId));
+            Map<Integer, PracticeGenerationService.Pack> packsByIndex = new LinkedHashMap<>();
+            for (int idx : pendingIndices) {
+                PlanChapter cp = plan.chapters().get(idx);
                 PracticeRequirement requirement = practiceAllowed && cp.practiceCount() > 0
                         ? spec.requirementFor(cp.practiceCount())
                         : PracticeRequirement.none();
                 PracticeGenerationService.Pack pack = practiceGeneration.pack(task.courseId(),
-                        cp.chapter(), requirement, taskId);
-                CitationMap citations = CitationMap.ofMap(cp.citations());
-                String crossMemory = MemoryCompressor.render(memories, 1600);
-                String chapterOutline = buildChapterOutline(
-                        chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
-                        cp.chunkIds(), docs, kpByChunk);
-                PromptBuilder.Prompt prompt = promptBuilder.build(course, executeRequest,
-                        cp.chapter(), cp.depth() == null ? "standard" : cp.depth(),
-                        requirement, false, chunks, docs, citations, crossMemory,
-                        "LOOKUP".equals(course.type()), pack.materials(), chapterOutline);
-
-                WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
-                        citations, warnings);
-                if (out == null) {
-                    partial = true;
-                    stopReason = taskStopCandidate(taskId, ownerId);
-                    warnings.add(stopWarning(stopReason));
-                    recordStopEvent(taskId, stopReason);
-                    break;
-                }
-                if (out.inputTokens() > 0) {
-                    llmSections++;
-                }
-
-                List<ReviewFinding> firstFindings = new ArrayList<>(ReviewRules.check(cp.chapter(),
-                        out.html(), cp.citations(), db::getChunk, db::getDocument));
-                firstFindings.addAll(practiceReviewRules.check(cp.chapter(), requirement,
-                        out.practices(), pack.unitsBySlot(), false));
-                firstFindings.addAll(llmReview(ownerId, taskId, cp.chapter(), out.html(),
-                        cp.citations()));
-                List<ReviewFindingRow> firstRows = persistFindings(taskId, cp.chapter(),
-                        firstFindings);
-
-                boolean rewritten = false;
-                if (hasFatal(firstFindings) && rewriteCount < maxRewrite) {
-                    rewriteCount++;
-                    db.setTaskRewriteCount(taskId, rewriteCount);
-                    WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(), prompt,
-                            firstFindings, warnings);
-                    if (rewrittenOut != null) {
-                        out = rewrittenOut;
-                        rewritten = true;
-                        List<ReviewFinding> after = new ArrayList<>(ReviewRules.check(cp.chapter(),
-                                out.html(), cp.citations(), db::getChunk, db::getDocument));
-                        after.addAll(practiceReviewRules.check(cp.chapter(), requirement,
-                                out.practices(), pack.unitsBySlot(), false));
-                        resolveDisappeared(firstRows, after);
-                        persistNew(taskId, cp.chapter(), after, firstRows);
-                        long remaining = after.stream().filter(ReviewFinding::fatal).count();
-                        warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，已自动重写"
-                                + "（任务累计 " + rewriteCount + "/" + maxRewrite + " 次）"
-                                + (remaining > 0 ? "，仍有 " + remaining + " 项未解决" : "，已修复"));
-                        db.insertTaskEvent(taskId, "REVIEW", "OK", "REWRITTEN", 0);
+                        cp.chapter(), requirement, taskId, reservedFamilies);
+                packsByIndex.put(idx, pack);
+                for (PromptBuilder.PracticeMaterial material : pack.materials()) {
+                    if (material.familyId() != null && !material.familyId().isBlank()) {
+                        reservedFamilies.add(material.familyId());
                     }
-                } else if (hasFatal(firstFindings)) {
-                    warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，但任务重写上限（"
-                            + maxRewrite + " 次）已用尽或未开启，仅保留质检标记");
-                    db.insertTaskEvent(taskId, "REVIEW", "WARN", "REWRITE_LIMIT_REACHED", 0);
-                }
-
-                List<WriterPractice> delivered = new ArrayList<>(out.practices());
-                Map<String, com.examhelper.model.Models.QuestionUnit> allUnits =
-                        new HashMap<>(pack.unitsBySlot());
-                List<PracticeRepository.BatchItem> reuse = new ArrayList<>();
-                if (requirement.minimum() > 0 && delivered.size() < requirement.minimum()) {
-                    reuse = crossChapterReuse.supplement(taskId, cp.chapter(), requirement,
-                            delivered.size());
-                    for (PracticeRepository.BatchItem item : reuse) {
-                        delivered.add(item.practice());
-                        for (String slot : item.practice().pSlots()) {
-                            String unitId = item.slotTargets().get(slot);
-                            if (unitId != null) {
-                                com.examhelper.model.Models.QuestionUnit unit =
-                                        practiceRepository.getUnit(unitId);
-                                if (unit != null) {
-                                    allUnits.put(slot, unit);
-                                }
-                            }
-                        }
-                    }
-                    if (!reuse.isEmpty()) {
-                        warnings.add("章节「" + cp.chapter() + "」最低题量不足，已跨章复用 "
-                                + reuse.size() + " 道已交付题库题");
-                    }
-                }
-                List<ReviewFinding> practiceFinal = practiceReviewRules.check(cp.chapter(),
-                        requirement, delivered, allUnits, false);
-                persistNew(taskId, cp.chapter(), practiceFinal, firstRows);
-                practiceFinal.stream().filter(ReviewFinding::fatal)
-                        .findFirst().ifPresent(finding -> warnings.add("章节「" + cp.chapter()
-                                + "」仍有未解决配题质检：" + finding.rule()));
-
-                List<PracticeRepository.BatchItem> items = new ArrayList<>();
-                for (WriterPractice practice : out.practices()) {
-                    String familyId = null;
-                    Map<String, String> targets = new LinkedHashMap<>();
-                    for (String slot : practice.pSlots()) {
-                        com.examhelper.model.Models.QuestionUnit unit = pack.unitsBySlot().get(slot);
-                        if (unit != null) {
-                            targets.put(slot, unit.unitId());
-                            if (familyId == null) {
-                                familyId = unit.familyId();
-                            }
-                        }
-                    }
-                    for (String slot : practice.sSlots()) {
-                        String chunkId = cp.citations().get(slot);
-                        if (chunkId != null) {
-                            targets.put(slot, chunkId);
-                        }
-                    }
-                    items.add(new PracticeRepository.BatchItem(practice, familyId, targets,
-                            false, null, null));
-                }
-                items.addAll(reuse);
-
-                List<String> citedSlots = citedSlots(out.html());
-                SectionMemory memory = MemoryCompressor.compress(cp.chapter(), out.html(),
-                        out.memory(), citedSlots);
-                SectionRow section = new SectionRow(Json.id(), taskId, i, cp.chapter(),
-                        out.html(), memory.toJson(), out.inputTokens(), out.outputTokens());
-                practiceRepository.commitChapter(taskId,
-                        new PracticeRepository.ChapterCommit(section, i, pack.retrievalStatus(),
-                                pack.latencyMs(), rewritten,
-                                (int) practiceFinal.stream().filter(ReviewFinding::fatal).count(),
-                                items));
-                db.markSectionReview(taskId, i, rewritten);
-                memories.add(memory);
-                try {
-                    writeGuide(task, course, plan, docs);
-                } catch (Exception e) {
-                    warnings.add("章节「" + cp.chapter() + "」已生成，但指南暂未更新："
-                            + abbreviate(e.getMessage()));
                 }
             }
 
-            if (!partial) {
-                String candidate = db.pendingTaskStopReason(taskId);
-                if (candidate != null) {
-                    partial = true;
-                    stopReason = candidate;
-                    warnings.add(stopWarning(candidate));
-                    recordStopEvent(taskId, candidate);
+            String globalSkeleton = buildGlobalSkeleton(plan.chapters(), chapterAllChunks, kpByChunk);
+            if (!globalSkeleton.isBlank()) {
+                db.setTaskPlan(taskId, planJson(plan, List.of(), spec, globalSkeleton));
+            }
+            int chapterConcurrency = props.write() == null
+                    ? 1 : Math.max(1, props.write().chapterConcurrency());
+            long cacheWarmupMs = props.write() == null
+                    ? 0L : Math.max(0L, props.write().cacheWarmupMs());
+            boolean asyncReview = props.review() != null && props.review().async()
+                    && severeRules().isEmpty();
+            boolean useAsyncReview = asyncReview && reviewLlmEnabled() && !pendingIndices.isEmpty();
+
+            ExecutorService reviewPool = useAsyncReview
+                    ? Executors.newFixedThreadPool(Math.min(4, Math.max(1, pendingIndices.size())),
+                            r -> {
+                                Thread t = new Thread(r, "examhelper-review");
+                                t.setDaemon(true);
+                                return t;
+                            })
+                    : null;
+            List<CompletableFuture<Void>> reviewFutures = Collections.synchronizedList(new ArrayList<>());
+            AtomicReference<Throwable> reviewError = new AtomicReference<>();
+            AtomicReference<Throwable> chapterError = new AtomicReference<>();
+            AtomicReference<String> stopReasonRef = new AtomicReference<>();
+            Object commitLock = new Object();
+
+            try {
+                if (chapterConcurrency <= 1 || pendingIndices.size() <= 1) {
+                    for (int i : pendingIndices) {
+                        String candidate = taskStopCandidate(taskId, ownerId);
+                        if (candidate != null) {
+                            stopReasonRef.compareAndSet(null, candidate);
+                            break;
+                        }
+                        PlanChapter cp = plan.chapters().get(i);
+                        List<ChunkRow> chunks = resolveChunks(cp.chunkIds());
+                        if (chunks.isEmpty()) {
+                            continue;
+                        }
+                        markChapterRunning(taskId, i);
+                        try {
+                            PracticeRequirement requirement = practiceAllowed && cp.practiceCount() > 0
+                                    ? spec.requirementFor(cp.practiceCount())
+                                    : PracticeRequirement.none();
+                            PracticeGenerationService.Pack pack = packsByIndex.get(i);
+                            CitationMap citations = CitationMap.ofMap(cp.citations());
+                            String crossMemory = MemoryCompressor.render(memories, 1600);
+                            String chapterOutline = buildChapterOutline(
+                                    chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
+                                    cp.chunkIds(), docs, kpByChunk);
+                            PromptBuilder.Prompt prompt = promptBuilder.build(course, executeRequest,
+                                    cp.chapter(), cp.depth() == null ? "standard" : cp.depth(),
+                                    requirement, false, chunks, docs, citations, crossMemory,
+                                    "LOOKUP".equals(course.type()), pack.materials(), chapterOutline,
+                                    globalSkeleton);
+
+                            WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
+                                    citations, warnings);
+                            if (out == null) {
+                                stopReasonRef.compareAndSet(null, taskStopCandidate(taskId, ownerId));
+                                break;
+                            }
+                            if (out.inputTokens() > 0) {
+                                llmSections.incrementAndGet();
+                            }
+
+                            List<ReviewFinding> firstFindings = new ArrayList<>(ReviewRules.check(
+                                    cp.chapter(), out.html(), cp.citations(),
+                                    db::getChunk, db::getDocument));
+                            firstFindings.addAll(practiceReviewRules.check(cp.chapter(), requirement,
+                                    out.practices(), pack.unitsBySlot(), false));
+                            if (!asyncReview) {
+                                firstFindings.addAll(llmReview(ownerId, taskId, cp.chapter(),
+                                        out.html(), cp.citations()));
+                            }
+                            List<ReviewFindingRow> firstRows = persistFindings(taskId, cp.chapter(),
+                                    firstFindings);
+
+                            boolean rewritten = false;
+                            if (hasFatal(firstFindings) && tryClaimRewrite(rewriteCounter, maxRewrite)) {
+                                db.setTaskRewriteCount(taskId, rewriteCounter.get());
+                                WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(),
+                                        prompt, firstFindings, warnings);
+                                if (rewrittenOut != null) {
+                                    out = rewrittenOut;
+                                    rewritten = true;
+                                    List<ReviewFinding> after = new ArrayList<>(ReviewRules.check(
+                                            cp.chapter(), out.html(), cp.citations(),
+                                            db::getChunk, db::getDocument));
+                                    after.addAll(practiceReviewRules.check(cp.chapter(), requirement,
+                                            out.practices(), pack.unitsBySlot(), false));
+                                    resolveDisappeared(firstRows, after);
+                                    persistNew(taskId, cp.chapter(), after, firstRows);
+                                    long remaining = after.stream().filter(ReviewFinding::fatal).count();
+                                    warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，已自动重写"
+                                            + "（任务累计 " + rewriteCounter.get() + "/" + maxRewrite + " 次）"
+                                            + (remaining > 0 ? "，仍有 " + remaining + " 项未解决" : "，已修复"));
+                                    db.insertTaskEvent(taskId, "REVIEW", "OK", "REWRITTEN", 0);
+                                }
+                            } else if (hasFatal(firstFindings)) {
+                                warnings.add("章节「" + cp.chapter() + "」存在致命质检问题，但任务重写上限（"
+                                        + maxRewrite + " 次）已用尽或未开启，仅保留质检标记");
+                                db.insertTaskEvent(taskId, "REVIEW", "WARN", "REWRITE_LIMIT_REACHED", 0);
+                            }
+
+                            SectionMemory memory = commitChapterResult(task, course, plan, docs, cp, i,
+                                    requirement, pack, out, rewritten, firstRows, warnings);
+                            memories.add(memory);
+
+                            if (useAsyncReview) {
+                                final String chapterName = cp.chapter();
+                                final String chapterHtml = out.html();
+                                final Map<String, String> chapterCitations = cp.citations();
+                                reviewFutures.add(CompletableFuture.runAsync(() -> {
+                                    try {
+                                        List<ReviewFinding> llmFindings = llmReview(ownerId, taskId,
+                                                chapterName, chapterHtml, chapterCitations);
+                                        synchronized (commitLock) {
+                                            persistFindings(taskId, chapterName, llmFindings);
+                                        }
+                                    } catch (Throwable t) {
+                                        reviewError.compareAndSet(null, t);
+                                    }
+                                }, reviewPool));
+                            }
+                        } finally {
+                            unmarkChapterRunning(taskId, i);
+                        }
+                    }
+                } else {
+                    String baseCrossMemory = MemoryCompressor.render(memories, 1200);
+                    int poolSize = Math.min(chapterConcurrency, pendingIndices.size());
+                    long warmupDeadline = System.currentTimeMillis() + cacheWarmupMs;
+                    ExecutorService chapterPool = Executors.newFixedThreadPool(poolSize, r -> {
+                        Thread t = new Thread(r, "examhelper-write-worker");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    try {
+                        List<CompletableFuture<Void>> chapterFutures = new ArrayList<>();
+                        for (int pos = 0; pos < pendingIndices.size(); pos++) {
+                            final int idx = pendingIndices.get(pos);
+                            final boolean staggerWarmup = pos > 0 && cacheWarmupMs > 0;
+                            chapterFutures.add(CompletableFuture.runAsync(() -> {
+                                markChapterRunning(taskId, idx);
+                                try {
+                                    if (chapterError.get() != null || stopReasonRef.get() != null) {
+                                        return;
+                                    }
+                                    if (staggerWarmup) {
+                                        long waitMs = warmupDeadline - System.currentTimeMillis();
+                                        if (waitMs > 0) {
+                                            try {
+                                                Thread.sleep(waitMs);
+                                            } catch (InterruptedException ie) {
+                                                Thread.currentThread().interrupt();
+                                                return;
+                                            }
+                                        }
+                                        if (chapterError.get() != null || stopReasonRef.get() != null) {
+                                            return;
+                                        }
+                                    }
+                                    String candidate = taskStopCandidate(taskId, ownerId);
+                                    if (candidate != null) {
+                                        stopReasonRef.compareAndSet(null, candidate);
+                                        return;
+                                    }
+                                    PlanChapter cp = plan.chapters().get(idx);
+                                    List<ChunkRow> chunks = resolveChunks(cp.chunkIds());
+                                    if (chunks.isEmpty()) {
+                                        return;
+                                    }
+                                    PracticeRequirement requirement = practiceAllowed
+                                            && cp.practiceCount() > 0
+                                            ? spec.requirementFor(cp.practiceCount())
+                                            : PracticeRequirement.none();
+                                    PracticeGenerationService.Pack pack = packsByIndex.get(idx);
+                                    CitationMap citations = CitationMap.ofMap(cp.citations());
+                                    String chapterOutline = buildChapterOutline(
+                                            chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
+                                            cp.chunkIds(), docs, kpByChunk);
+                                    PromptBuilder.Prompt prompt = promptBuilder.build(course,
+                                            executeRequest, cp.chapter(),
+                                            cp.depth() == null ? "standard" : cp.depth(),
+                                            requirement, false, chunks, docs, citations,
+                                            baseCrossMemory, "LOOKUP".equals(course.type()),
+                                            pack.materials(), chapterOutline, globalSkeleton);
+
+                                    WriterOutput out = write(ownerId, task, cp.chapter(), prompt,
+                                            chunks, docs, citations, warnings);
+                                    if (out == null) {
+                                        stopReasonRef.compareAndSet(null,
+                                                taskStopCandidate(taskId, ownerId));
+                                        return;
+                                    }
+                                    if (out.inputTokens() > 0) {
+                                        llmSections.incrementAndGet();
+                                    }
+
+                                    List<ReviewFinding> firstFindings = new ArrayList<>(
+                                            ReviewRules.check(cp.chapter(), out.html(),
+                                                    cp.citations(), db::getChunk, db::getDocument));
+                                    firstFindings.addAll(practiceReviewRules.check(cp.chapter(),
+                                            requirement, out.practices(), pack.unitsBySlot(), false));
+                                    if (!asyncReview) {
+                                        firstFindings.addAll(llmReview(ownerId, taskId,
+                                                cp.chapter(), out.html(), cp.citations()));
+                                    }
+
+                                    boolean rewritten = false;
+                                    WriterOutput finalOut = out;
+                                    List<ReviewFinding> afterFindings = null;
+                                    boolean fatalBeforeRewrite = hasFatal(firstFindings);
+                                    int claimedOrder = 0;
+                                    if (fatalBeforeRewrite
+                                            && tryClaimRewrite(rewriteCounter, maxRewrite)) {
+                                        claimedOrder = rewriteCounter.get();
+                                        synchronized (commitLock) {
+                                            db.setTaskRewriteCount(taskId, Math.max(
+                                                    db.getTaskRewriteCount(taskId), claimedOrder));
+                                        }
+                                        WriterOutput rewrittenOut = rewrite(ownerId, task,
+                                                cp.chapter(), prompt, firstFindings, warnings);
+                                        if (rewrittenOut != null) {
+                                            finalOut = rewrittenOut;
+                                            rewritten = true;
+                                            afterFindings = new ArrayList<>(ReviewRules.check(
+                                                    cp.chapter(), finalOut.html(), cp.citations(),
+                                                    db::getChunk, db::getDocument));
+                                            afterFindings.addAll(practiceReviewRules.check(
+                                                    cp.chapter(), requirement,
+                                                    finalOut.practices(), pack.unitsBySlot(),
+                                                    false));
+                                        }
+                                    }
+
+                                    synchronized (commitLock) {
+                                        List<ReviewFindingRow> firstRows = persistFindings(
+                                                taskId, cp.chapter(), firstFindings);
+                                        if (rewritten && afterFindings != null) {
+                                            resolveDisappeared(firstRows, afterFindings);
+                                            persistNew(taskId, cp.chapter(), afterFindings, firstRows);
+                                            long remaining = afterFindings.stream()
+                                                    .filter(ReviewFinding::fatal).count();
+                                            warnings.add("章节「" + cp.chapter()
+                                                    + "」存在致命质检问题，已自动重写（任务累计 "
+                                                    + claimedOrder + "/" + maxRewrite + " 次）"
+                                                    + (remaining > 0
+                                                    ? "，仍有 " + remaining + " 项未解决" : "，已修复"));
+                                            db.insertTaskEvent(taskId, "REVIEW", "OK",
+                                                    "REWRITTEN", 0);
+                                        } else if (fatalBeforeRewrite) {
+                                            warnings.add("章节「" + cp.chapter()
+                                                    + "」存在致命质检问题，但任务重写上限（"
+                                                    + maxRewrite + " 次）已用尽或未开启，仅保留质检标记");
+                                            db.insertTaskEvent(taskId, "REVIEW", "WARN",
+                                                    "REWRITE_LIMIT_REACHED", 0);
+                                        }
+
+                                        commitChapterResult(task, course, plan, docs, cp, idx,
+                                                requirement, pack, finalOut, rewritten, firstRows,
+                                                warnings);
+                                        if (useAsyncReview) {
+                                            final String chapterName = cp.chapter();
+                                            final String chapterHtml = finalOut.html();
+                                            final Map<String, String> chapterCitations =
+                                                    cp.citations();
+                                            reviewFutures.add(CompletableFuture.runAsync(() -> {
+                                                try {
+                                                    List<ReviewFinding> llmFindings = llmReview(
+                                                            ownerId, taskId, chapterName,
+                                                            chapterHtml, chapterCitations);
+                                                    synchronized (commitLock) {
+                                                        persistFindings(taskId, chapterName,
+                                                                llmFindings);
+                                                    }
+                                                } catch (Throwable t) {
+                                                    reviewError.compareAndSet(null, t);
+                                                }
+                                            }, reviewPool));
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    chapterError.compareAndSet(null, t);
+                                } finally {
+                                    unmarkChapterRunning(taskId, idx);
+                                }
+                            }, chapterPool));
+                        }
+                        for (CompletableFuture<Void> future : chapterFutures) {
+                            try {
+                                future.join();
+                            } catch (CompletionException ce) {
+                                chapterError.compareAndSet(null,
+                                        ce.getCause() == null ? ce : ce.getCause());
+                            }
+                        }
+                    } finally {
+                        chapterPool.shutdownNow();
+                    }
                 }
+
+                // 等待异步 Reviewer 全部落库（确保 tokensUsed / review_finding / traces 完整）
+                for (CompletableFuture<Void> rf : List.copyOf(reviewFutures)) {
+                    if (chapterError.get() != null) {
+                        rf.cancel(false);
+                    }
+                    try {
+                        rf.join();
+                    } catch (Throwable ignored) {
+                        // 异常已通过 reviewError 捕获
+                    }
+                }
+            } finally {
+                if (reviewPool != null) {
+                    reviewPool.shutdownNow();
+                }
+            }
+
+            if (chapterError.get() != null) {
+                rethrowThrowable(chapterError.get());
+            }
+            if (reviewError.get() != null) {
+                rethrowThrowable(reviewError.get());
+            }
+
+            String candidateStop = stopReasonRef.get();
+            if (candidateStop == null) {
+                candidateStop = db.pendingTaskStopReason(taskId);
+            }
+            if (candidateStop != null) {
+                partial = true;
+                stopReason = candidateStop;
+                warnings.add(stopWarning(candidateStop));
+                recordStopEvent(taskId, candidateStop);
             }
 
             writeGuide(task, course, plan, docs);
 
-            Plan finalPlan = new Plan(llmSections > 0 ? "llm" : "offline", plan.chapters());
+            Plan finalPlan = new Plan(llmSections.get() > 0 ? "llm" : "offline", plan.chapters());
 
             PlanSpec finalSpec = spec;
-            db.setTaskPlan(taskId, planJson(finalPlan, warnings, finalSpec));
+            List<String> warningSnapshot;
+            synchronized (warnings) {
+                warningSnapshot = new ArrayList<>(warnings);
+            }
+            db.setTaskPlan(taskId, planJson(finalPlan, warningSnapshot, finalSpec, globalSkeleton));
             int tokensUsed = db.totalTokens(taskId).total();
             db.setTaskTokensUsed(taskId, tokensUsed);
             String finalStatus = partial ? "PARTIAL" : "DONE";
             db.finishTask(taskId, finalStatus, null, stopReason, tokensUsed,
                     System.currentTimeMillis());
             log.info("任务完成 {}，状态 {}，章节 {}，LLM 章节 {}，warning {}",
-                    taskId, finalStatus, plan.chapters().size(), llmSections, warnings.size());
+                    taskId, finalStatus, plan.chapters().size(), llmSections.get(),
+                    warningSnapshot.size());
         } catch (Exception e) {
             String errorCode = e instanceof com.examhelper.llm.ModelLimitException limit
                     ? limit.errorCode()
@@ -975,6 +1225,8 @@ public class GenerateService {
             db.finishTask(taskId, "FAILED", failureMessage, null,
                     db.totalTokens(taskId).total(), System.currentTimeMillis());
             db.setTaskErrorCode(taskId, errorCode);
+        } finally {
+            runningChapters.remove(taskId);
         }
     }
 
@@ -1211,9 +1463,11 @@ public class GenerateService {
             return List.of();
         }
         try {
+            int maxHtmlChars = props.review() == null || props.review().maxHtmlChars() <= 0
+                    ? 24000 : props.review().maxHtmlChars();
             List<ReviewFinding> findings = llmReviewer.review(ownerId, taskId, chapter, html,
                     slotToChunk, db::getChunk, db::getDocument,
-                    props.review().contextChars(), severeRules());
+                    props.review().contextChars(), maxHtmlChars, severeRules());
             db.insertTaskEvent(taskId, "REVIEW", "OK", "LLM_REVIEWED", 0);
             return findings;
         } catch (com.examhelper.llm.ModelLimitException e) {
@@ -1326,13 +1580,170 @@ public class GenerateService {
         throw new com.examhelper.llm.LlmUnavailableException("LLM 不可用");
     }
 
+    private SectionMemory commitChapterResult(TaskRow task, Course course, Plan plan,
+                                              Map<String, DocumentRow> docs, PlanChapter cp,
+                                              int chapterIndex, PracticeRequirement requirement,
+                                              PracticeGenerationService.Pack pack, WriterOutput out,
+                                              boolean rewritten, List<ReviewFindingRow> firstRows,
+                                              List<String> warnings) {
+        String taskId = task.id();
+        List<WriterPractice> delivered = new ArrayList<>(out.practices());
+        Map<String, com.examhelper.model.Models.QuestionUnit> allUnits =
+                new HashMap<>(pack.unitsBySlot());
+        List<PracticeRepository.BatchItem> reuse = new ArrayList<>();
+        if (requirement.minimum() > 0 && delivered.size() < requirement.minimum()) {
+            reuse = crossChapterReuse.supplement(taskId, cp.chapter(), requirement,
+                    delivered.size());
+            for (PracticeRepository.BatchItem item : reuse) {
+                delivered.add(item.practice());
+                for (String slot : item.practice().pSlots()) {
+                    String unitId = item.slotTargets().get(slot);
+                    if (unitId != null) {
+                        com.examhelper.model.Models.QuestionUnit unit =
+                                practiceRepository.getUnit(unitId);
+                        if (unit != null) {
+                            allUnits.put(slot, unit);
+                        }
+                    }
+                }
+            }
+            if (!reuse.isEmpty()) {
+                warnings.add("章节「" + cp.chapter() + "」最低题量不足，已跨章复用 "
+                        + reuse.size() + " 道已交付题库题");
+            }
+        }
+        List<ReviewFinding> practiceFinal = practiceReviewRules.check(cp.chapter(),
+                requirement, delivered, allUnits, false);
+        persistNew(taskId, cp.chapter(), practiceFinal, firstRows);
+        practiceFinal.stream().filter(ReviewFinding::fatal)
+                .findFirst().ifPresent(finding -> warnings.add("章节「" + cp.chapter()
+                        + "」仍有未解决配题质检：" + finding.rule()));
+
+        List<PracticeRepository.BatchItem> items = new ArrayList<>();
+        for (WriterPractice practice : out.practices()) {
+            String familyId = null;
+            Map<String, String> targets = new LinkedHashMap<>();
+            for (String slot : practice.pSlots()) {
+                com.examhelper.model.Models.QuestionUnit unit = pack.unitsBySlot().get(slot);
+                if (unit != null) {
+                    targets.put(slot, unit.unitId());
+                    if (familyId == null) {
+                        familyId = unit.familyId();
+                    }
+                }
+            }
+            for (String slot : practice.sSlots()) {
+                String chunkId = cp.citations().get(slot);
+                if (chunkId != null) {
+                    targets.put(slot, chunkId);
+                }
+            }
+            items.add(new PracticeRepository.BatchItem(practice, familyId, targets,
+                    false, null, null));
+        }
+        items.addAll(reuse);
+
+        List<String> citedSlots = citedSlots(out.html());
+        SectionMemory memory = MemoryCompressor.compress(cp.chapter(), out.html(),
+                out.memory(), citedSlots);
+        SectionRow section = new SectionRow(Json.id(), taskId, chapterIndex, cp.chapter(),
+                out.html(), memory.toJson(), out.inputTokens(), out.outputTokens());
+        practiceRepository.commitChapter(taskId,
+                new PracticeRepository.ChapterCommit(section, chapterIndex, pack.retrievalStatus(),
+                        pack.latencyMs(), rewritten,
+                        (int) practiceFinal.stream().filter(ReviewFinding::fatal).count(),
+                        items));
+        db.markSectionReview(taskId, chapterIndex, rewritten);
+        try {
+            writeGuide(task, course, plan, docs);
+        } catch (Exception e) {
+            warnings.add("章节「" + cp.chapter() + "」已生成，但指南暂未更新："
+                    + abbreviate(e.getMessage()));
+        }
+        return memory;
+    }
+
+    private static boolean tryClaimRewrite(AtomicInteger counter, int maxRewrite) {
+        while (true) {
+            int current = counter.get();
+            if (current >= maxRewrite) {
+                return false;
+            }
+            if (counter.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    private static void rethrowThrowable(Throwable t) {
+        if (t instanceof RuntimeException re) {
+            throw re;
+        }
+        if (t instanceof Error err) {
+            throw err;
+        }
+        throw new RuntimeException(t);
+    }
+
+    /** 零模型调用构建全课知识骨架，放进 coursePrefix 以统一跨章上下文并拉高前缀缓存命中。 */
+    static String buildGlobalSkeleton(List<PlanChapter> chapters,
+                                      Map<String, List<ChunkRow>> chapterAllChunks,
+                                      Map<String, List<String>> kpByChunk) {
+        if (chapters == null || chapters.size() <= 1) {
+            return "";
+        }
+        int maxChars = 1500;
+        StringBuilder sb = new StringBuilder();
+        for (PlanChapter pc : chapters) {
+            List<ChunkRow> chChunks = chapterAllChunks == null
+                    ? List.of() : chapterAllChunks.getOrDefault(pc.chapter(), List.of());
+            Set<String> points = new LinkedHashSet<>();
+            for (ChunkRow c : chChunks) {
+                List<String> kps = kpByChunk == null
+                        ? List.of() : kpByChunk.getOrDefault(c.id(), List.of());
+                for (String kp : kps) {
+                    String clean = CITATION.matcher(kp == null ? "" : kp).replaceAll("").strip();
+                    if (!clean.isEmpty()) {
+                        points.add(clean);
+                    }
+                    if (points.size() >= 6) {
+                        break;
+                    }
+                }
+                if (points.size() >= 6) {
+                    break;
+                }
+            }
+            if (points.isEmpty()) {
+                for (ChunkRow c : chChunks) {
+                    String sum = c.summary() == null ? ""
+                            : CITATION.matcher(c.summary()).replaceAll("")
+                            .replaceAll("\\s+", " ").strip();
+                    if (!sum.isEmpty()) {
+                        points.add(sum.length() > 36 ? sum.substring(0, 36) + "…" : sum);
+                    }
+                    if (points.size() >= 4) {
+                        break;
+                    }
+                }
+            }
+            String line = "- " + pc.chapter()
+                    + (points.isEmpty() ? "" : "：" + String.join("、", points)) + "\n";
+            if (sb.length() + line.length() > maxChars) {
+                break;
+            }
+            sb.append(line);
+        }
+        return sb.toString().strip();
+    }
+
     /** 打回只追加"修正要求 + 致命问题清单"，不重发历史或其他章材料。 */
     private WriterOutput rewrite(String ownerId, TaskRow task, String chapter,
                                  PromptBuilder.Prompt prompt, List<ReviewFinding> findings,
                                  List<String> warnings) {
         StringBuilder fix = new StringBuilder();
         fix.append("\n\n【修正要求】\n上一版存在下列致命问题，必须逐条修正，");
-        fix.append("并保持同样的 JSON 结构（html/memory/citations）：\n");
+        fix.append("并保持同样的四段标记结构（<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>）：\n");
         for (ReviewFinding f : findings) {
             if (f.fatal()) {
                 fix.append("- ").append(f.rule()).append("：").append(f.message()).append("\n");
@@ -1358,6 +1769,7 @@ public class GenerateService {
                                           String system, String user, List<String> warnings) {
         int inputTokens = 0;
         int outputTokens = 0;
+        String formatErrorHint = "";
         for (int attempt = 0; attempt < 2; attempt++) {
             if (attempt > 0 && taskStopCandidate(task.id(), ownerId) != null) {
                 return null;
@@ -1365,14 +1777,13 @@ public class GenerateService {
             String correction = attempt == 0 ? "" : """
 
 
-                    【JSON 格式修正】上一次返回的章节无法解析。请根据本章材料重新输出完整、合法的 JSON 对象，
-                    保持原定章节范围与题量，包含 html、memory、citations、practices；不要输出解释或代码围栏。
-                    严格遵守系统提示中的公式 JSON 示例：LaTeX 的每个反斜杠在 JSON 字符串中必须写成两个反斜杠，
-                    包括公式定界符和 frac、beta、theta 等命令；HTML 属性双引号必须转义，字符串换行必须转义。
-                    """;
-            // 调用异常不属于格式错误，由原有 HTTP 重试/任务错误逻辑处理。
+                    【输出格式修正】上一次返回的章节格式未通过解析（%s）。请根据本章材料重新输出完整内容，
+                    保持原定章节范围与题量，严格使用四段标记（<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>），
+                    不要用 JSON 包裹正文，也不要在最外层套 ``` 代码块；正文公式直接写单反斜杠 \\(...\\) 与 \\[...\\]。
+                    """.formatted(formatErrorHint);
+            // Writer 采用分段文本协议，关闭 json_object 模式以彻底避免 LaTeX 反斜杠转义冲突。
             LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
-                    system, user + correction, true);
+                    system, user + correction, false);
             inputTokens += result.promptTokens();
             outputTokens += result.completionTokens();
             WriterOutput parsed;
@@ -1382,8 +1793,9 @@ public class GenerateService {
                 if (attempt > 0) {
                     throw new ModelOutputException(e);
                 }
+                formatErrorHint = abbreviate(e.getMessage());
                 // 不记录完整模型输出或解析器上下文，避免把资料正文写入日志。
-                log.warn("章节「{}」Writer 输出格式异常，将修正一次", chapter);
+                log.warn("章节「{}」Writer 输出格式异常，将修正一次: {}", chapter, formatErrorHint);
                 db.insertTaskEvent(task.id(), "WRITE", "WARN", "WRITER_FORMAT_REPAIR", 0);
                 continue;
             }
@@ -1397,9 +1809,52 @@ public class GenerateService {
         throw new IllegalStateException("Writer 格式修正循环异常");
     }
 
-    private WriterOutput parseWriter(String content) {
+    private static final Pattern SECTION_TAG = Pattern.compile(
+            "(?im)(?:^|\\n)\\s*<<<\\s*(CONTENT|MEMORY|CITATIONS|PRACTICES)\\s*>>>\\s*(?:\\n|$)");
+
+    WriterOutput parseWriter(String content) {
+        if (content == null || content.isBlank()) {
+            throw new IllegalArgumentException("模型输出为空");
+        }
+        String trimmed = stripOuterCodeFence(content.strip());
+        Matcher tagMatcher = SECTION_TAG.matcher(trimmed);
+        if (tagMatcher.find()) {
+            return parseSectionedWriter(trimmed, tagMatcher);
+        }
+        return parseLegacyJsonWriter(trimmed);
+    }
+
+    private WriterOutput parseSectionedWriter(String text, Matcher firstMatch) {
+        Map<String, String> sections = new LinkedHashMap<>();
+        String currentTag = firstMatch.group(1).toUpperCase(Locale.ROOT);
+        int contentStart = firstMatch.end();
+        while (firstMatch.find()) {
+            sections.put(currentTag, text.substring(contentStart, firstMatch.start()).strip());
+            currentTag = firstMatch.group(1).toUpperCase(Locale.ROOT);
+            contentStart = firstMatch.end();
+        }
+        sections.put(currentTag, text.substring(contentStart).strip());
+
+        String rawContent = stripOuterCodeFence(sections.getOrDefault("CONTENT", ""));
+        if (rawContent.isBlank()) {
+            throw new IllegalStateException("模型返回的 CONTENT 段为空");
+        }
+        String html = MarkdownMathRenderer.toHtml(rawContent);
+        if (html.isBlank()) {
+            throw new IllegalStateException("模型返回的章节内容为空");
+        }
+        String memory = sections.getOrDefault("MEMORY", "").strip();
+        if (memory.length() > 300) {
+            memory = memory.substring(0, 300);
+        }
+        List<String> citations = parseCitationsSection(sections.get("CITATIONS"), html);
+        List<WriterPractice> practices = parsePracticesSection(sections.get("PRACTICES"));
+        return new WriterOutput(html, memory, citations, practices, 0, 0);
+    }
+
+    private WriterOutput parseLegacyJsonWriter(String content) {
         JsonNode node = com.examhelper.llm.SchemaValidator.parseObject(content);
-        String html = node.path("html").asText("");
+        String html = MarkdownMathRenderer.toHtml(node.path("html").asText(""));
         String memory = node.path("memory").asText("");
         List<String> citations = new ArrayList<>();
         node.path("citations").forEach(n -> citations.add(n.asText()));
@@ -1409,9 +1864,75 @@ public class GenerateService {
         if (memory.length() > 300) {
             memory = memory.substring(0, 300);
         }
+        List<WriterPractice> practices = parsePracticesNode(node.path("practices"));
+        return new WriterOutput(html, memory, citations, practices, 0, 0);
+    }
+
+    private static List<String> parseCitationsSection(String raw, String html) {
+        List<String> citations = new ArrayList<>();
+        if (raw != null && !raw.isBlank()) {
+            String cleaned = stripOuterCodeFence(raw.strip());
+            int first = cleaned.indexOf('[');
+            int last = cleaned.lastIndexOf(']');
+            if (first >= 0 && last > first) {
+                try {
+                    JsonNode arr = Json.MAPPER.readTree(cleaned.substring(first, last + 1));
+                    if (arr.isArray()) {
+                        arr.forEach(n -> {
+                            String v = n.asText("").strip();
+                            if (!v.isEmpty() && !citations.contains(v)) {
+                                citations.add(v);
+                            }
+                        });
+                        if (!citations.isEmpty()) {
+                            return citations;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 回退按 S 编号提取
+                }
+            }
+            Matcher m = Pattern.compile("S\\d+").matcher(cleaned);
+            while (m.find()) {
+                String slot = m.group();
+                if (!citations.contains(slot)) {
+                    citations.add(slot);
+                }
+            }
+            if (!citations.isEmpty()) {
+                return citations;
+            }
+        }
+        return new ArrayList<>(new LinkedHashSet<>(citedSlots(html)));
+    }
+
+    private static List<WriterPractice> parsePracticesSection(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        String cleaned = stripOuterCodeFence(raw.strip());
+        int first = cleaned.indexOf('[');
+        int last = cleaned.lastIndexOf(']');
+        if (first < 0 || last <= first) {
+            throw new IllegalArgumentException("PRACTICES 段不是有效的 JSON 数组");
+        }
+        try {
+            JsonNode arr = Json.MAPPER.readTree(cleaned.substring(first, last + 1));
+            if (!arr.isArray()) {
+                throw new IllegalArgumentException("PRACTICES 段必须为 JSON 数组");
+            }
+            return parsePracticesNode(arr);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("PRACTICES JSON 解析失败", e);
+        }
+    }
+
+    private static List<WriterPractice> parsePracticesNode(JsonNode arrayNode) {
         List<WriterPractice> practices = new ArrayList<>();
-        if (node.path("practices").isArray()) {
-            for (JsonNode item : node.path("practices")) {
+        if (arrayNode != null && arrayNode.isArray()) {
+            for (JsonNode item : arrayNode) {
                 practices.add(new WriterPractice(
                         item.path("stem").asText(""),
                         item.path("answer").asText(""),
@@ -1428,7 +1949,22 @@ public class GenerateService {
                         item.path("identityText").asText("")));
             }
         }
-        return new WriterOutput(html, memory, citations, practices, 0, 0);
+        return practices;
+    }
+
+    private static String stripOuterCodeFence(String text) {
+        if (text == null) {
+            return "";
+        }
+        String s = text.strip();
+        if (s.startsWith("```")) {
+            int firstNl = s.indexOf('\n');
+            int lastFence = s.lastIndexOf("```");
+            if (firstNl > 0 && lastFence > firstNl) {
+                return s.substring(firstNl + 1, lastFence).strip();
+            }
+        }
+        return s;
     }
 
     private static <T> T nullableValue(JsonNode node, String field,

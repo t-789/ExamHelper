@@ -2,6 +2,7 @@ package com.examhelper.review;
 
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.DocumentRow;
+import com.examhelper.write.MarkdownMathRenderer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,7 +23,8 @@ public final class ReviewRules {
     private static final Pattern H3 = Pattern.compile("(?is)<h3[^>]*>(.*?)</h3>");
     private static final Pattern H2_H3 = Pattern.compile("(?is)<h[23][^>]*>.*?</h[23]>");
     private static final Pattern BADGE = Pattern.compile("(?i)class\\s*=\\s*\"[^\"]*badge[^\"]*\"");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{|}}|\\[待补充]|<章节内容>|TODO");
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "\\{\\{[^}]*}}|\\[待补充]|<章节内容>|\\bTODO\\b");
     private static final Pattern TAG = Pattern.compile("(?is)<[^>]+>");
     private static final int BADGE_WINDOW_BEFORE = 100;
     private static final int BADGE_WINDOW_AFTER = 300;
@@ -153,7 +155,8 @@ public final class ReviewRules {
 
     /** R6：残留模板占位符，或去掉标题后正文为空。 */
     private static void checkPlaceholder(String chapter, String body, List<ReviewFinding> findings) {
-        if (PLACEHOLDER.matcher(body).find()) {
+        String nonMath = MarkdownMathRenderer.stripMath(body);
+        if (PLACEHOLDER.matcher(nonMath).find()) {
             findings.add(ReviewFinding.rule("R6", ReviewFinding.FATAL, null,
                     "章节「" + chapter + "」残留模板占位符"));
             return;

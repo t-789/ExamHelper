@@ -23,26 +23,41 @@ public class PromptBuilder {
             你是「期末复习指南」编写助手，服务对象是正在备考的大学生。
             你只能依据本次提供的材料（编号 S1..Sn）编写内容，不得编造材料中没有的结论。
 
-            输出要求：
-            1. 只输出一个 JSON 对象：{"html":"章节内容","memory":"不超过150字的本章摘要","citations":["S1","S2"]}。
-            2. html 从 <h2> 开始，使用 <h3>、<p>、<ul>、<li>、<table> 组织内容。
-            3. 每个知识点开头放优先级标签：
-               <span class="badge must">必会</span>
-               <span class="badge often">常考</span>
-               <span class="badge know">了解</span>
-               <span class="badge lookup">查表定位</span>
-            4. 每条结论后用 [S1] 这样的编号标注来源，编号必须来自本次材料。
-            5. 讲解要扎实完整、层次清晰：每个核心知识点需写清概念定义、公式与适用条件（含符号含义）、典型解题步骤/方法与常见易错点；不要写"本文由 AI 生成"等过程性说明，也不要用空洞套话凑字数。
-            6. 不要输出 <script>、外部链接或 Markdown 代码块。
-            7. 数学公式必须用 LaTeX：行内 \\(...\\)，独立公式 \\[...\\]；不要输出私用区符号或公式截图描述。
-               输出的是 JSON 文本，所有字符串中的 LaTeX 反斜杠必须写成两个反斜杠，双引号必须转义。
-               包括公式定界符和命令（如 frac、beta、theta），不要把命令开头写成 JSON 的换行、退格或制表符转义。
-               合法完整示例：{"html":"<h2>运动学</h2><p>\\\\(v=\\\\frac{dx}{dt}\\\\) [S1]</p>","memory":"速度定义","citations":["S1"],"practices":[]}。
-            8. JSON 必须同时包含 practices 数组；N=0 时输出 []。每道题字段：
-   stem、answer、analysis、sourceKind(BANK/SELF)、bankCategory(EXAM/HOMEWORK/null)、
-   processing(ORIGINAL/ADAPTED/null)、answerOrigin(SOURCE/MODEL_DERIVED)、
-   pSlots、sSlots、identityText。SELF 不得带 bankCategory/P 槽位。
- 9. BANK 只能使用输入中的 P1..Pn，严禁把 S 或自编题声明为题库来源；HOMEWORK 不得标成 EXAM。
+            输出要求（严格使用四段式文本协议，严禁用 JSON 包裹正文，也不要在最外层套 ``` 代码块）：
+            1. 必须依次输出以下四个分段标记（各自独占一行）：
+               <<<CONTENT>>>
+               <<<MEMORY>>>
+               <<<CITATIONS>>>
+               <<<PRACTICES>>>
+            2. <<<CONTENT>>> 段使用标准 Markdown + 原生 LaTeX（不要写 HTML 标签或整章套 JSON 转义）：
+               - 系统采用分章独立编写后自动汇总，本次调用只负责写好「本章」指定的这一章；
+               - 从 `## 本章标题` 开始，标题后紧跟 1～2 句自然的学科承上启下导语（结合全课知识脉络点出本章承接的前置概念、以及为后续哪章打基础，不要出现“材料/槽位/未覆盖”等过程性词汇）；
+               - **严禁**输出“全课定位表 / 材料边界说明 / 本次材料未覆盖其他章 / 无原文材料 / 暂不展开 / 需补充材料”等元说明或免责声明；若用户偏好提及重点讲解其他章，只需在本章相关知识点处自然点出衔接，切勿声明缺少该章材料；
+               - 每个知识点用 `### [必会] 标题`、`### [常考] 标题`、`### [了解] 标题` 或 `### [查表定位] 标题` 开头（四选一，必须带方括号）；
+               - 使用列表 `- `、`1. `、加粗 `**...**` 和 Markdown 表格 `|...|` 组织要点；
+               - 每条结论后用 `[S1]` 标注材料来源，编号必须来自本次材料；
+               - 数学公式直接使用原生 LaTeX：行内 `\\(...\\)`，独立公式 `\\[...\\]`（直接写单反斜杠如 `\\frac`、`\\beta`，不要双写反斜杠！不要输出私用区符号或公式截图描述）；
+               - 讲解要扎实完整、层次清晰：每个核心知识点需写清概念定义、公式与适用条件（含符号含义）、典型解题步骤/方法与常见易错点；不要写"本文由 AI 生成"等过程性说明，也不要用空洞套话凑字数；
+               - 不要输出 `<script>` 或外部链接。
+            3. <<<MEMORY>>> 段：不超过 150 字的本章纯文本摘要（公式同样直接写单反斜杠）。
+            4. <<<CITATIONS>>> 段：只输出一个 JSON 字符串数组，例如 `["S1","S2"]`。
+            5. <<<PRACTICES>>> 段：只输出一个 JSON 数组；N=0 时输出 `[]`。每道题字段：
+               stem、answer、analysis、sourceKind(BANK/SELF)、bankCategory(EXAM/HOMEWORK/null)、
+               processing(ORIGINAL/ADAPTED/null)、answerOrigin(SOURCE/MODEL_DERIVED)、
+               pSlots、sSlots、identityText。SELF 不得带 bankCategory/P 槽位；
+               BANK 只能使用输入中的 P1..Pn，严禁把 S 或自编题声明为题库来源；HOMEWORK 不得标成 EXAM。
+
+            合法完整示例：
+            <<<CONTENT>>>
+            ## 第一章 运动学
+            ### [必会] 瞬时速度
+            - 定义：\\(v=\\frac{dx}{dt}\\) [S1]。
+            <<<MEMORY>>>
+            本章涵盖瞬时速度定义 v=dx/dt。
+            <<<CITATIONS>>>
+            ["S1"]
+            <<<PRACTICES>>>
+            []
             """;
 
     public record Prompt(String system, String coursePrefix, String variableSuffix) {
@@ -61,7 +76,7 @@ public class PromptBuilder {
                         Map<String, DocumentRow> docs, CitationMap citations, String crossMemory,
                         boolean lookupCourse) {
         return build(course, request, chapter, depth, practiceCount, formulaOnly, chunks, docs,
-                citations, crossMemory, lookupCourse, null, List.of(), "");
+                citations, crossMemory, lookupCourse, null, List.of(), "", "");
     }
 
     public Prompt build(Course course, String request, String chapter, String depth,
@@ -77,6 +92,15 @@ public class PromptBuilder {
                         Map<String, DocumentRow> docs, CitationMap citations, String crossMemory,
                         boolean lookupCourse, List<PracticeMaterial> practices,
                         String chapterOutline) {
+        return build(course, request, chapter, depth, requirement, formulaOnly, chunks, docs,
+                citations, crossMemory, lookupCourse, practices, chapterOutline, "");
+    }
+
+    public Prompt build(Course course, String request, String chapter, String depth,
+                        PracticeRequirement requirement, boolean formulaOnly, List<ChunkRow> chunks,
+                        Map<String, DocumentRow> docs, CitationMap citations, String crossMemory,
+                        boolean lookupCourse, List<PracticeMaterial> practices,
+                        String chapterOutline, String globalSkeleton) {
         int count = 0;
         if (!lookupCourse && requirement != null) {
             count = switch (requirement.mode()) {
@@ -88,29 +112,28 @@ public class PromptBuilder {
             };
         }
         return build(course, request, chapter, depth, count, formulaOnly, chunks, docs,
-                citations, crossMemory, lookupCourse, requirement, practices, chapterOutline);
+                citations, crossMemory, lookupCourse, requirement, practices, chapterOutline,
+                globalSkeleton);
     }
 
     private Prompt build(Course course, String request, String chapter, String depth,
                          int practiceCount, boolean formulaOnly, List<ChunkRow> chunks,
                          Map<String, DocumentRow> docs, CitationMap citations, String crossMemory,
                          boolean lookupCourse, PracticeRequirement requirement,
-                         List<PracticeMaterial> practices, String chapterOutline) {
+                         List<PracticeMaterial> practices, String chapterOutline,
+                         String globalSkeleton) {
         String system = FIXED_PREFIX;
         int effectivePractice = lookupCourse ? 0 : Math.max(0, practiceCount);
         StringBuilder prefix = new StringBuilder();
         prefix.append("课程：").append(course.name()).append("（").append(typeLabel(course.type()))
                 .append("，深度=").append(depth)
-                .append("，题目数量=").append(effectivePractice)
                 .append(formulaOnly ? "，只看公式" : "").append("）\n");
         prefix.append("用户需求：").append(request == null || request.isBlank()
                 ? "生成完整复习提纲" : request).append("\n");
         prefix.append(depthGuidance(depth, course.type())).append("\n");
-        if (requirement != null && requirement.mode() != null) {
-            prefix.append("题量语义：").append(requirement.mode())
-                    .append("，目标=").append(requirement.target())
-                    .append("，最低=").append(requirement.minimum())
-                    .append("，用户上限=").append(requirement.userMaximum()).append("\n");
+        if (globalSkeleton != null && !globalSkeleton.isBlank()) {
+            prefix.append("\n全课知识脉络（仅用于本章导语的承上启下与前后概念衔接；其余章节由系统另行编写，严禁在本章写「缺少其他章材料」或「全课定位表」）：\n")
+                    .append(globalSkeleton.strip()).append("\n");
         }
 
         StringBuilder suffix = new StringBuilder();
@@ -118,7 +141,15 @@ public class PromptBuilder {
             suffix.append("\n已生成章节的结构化记忆（不要重复展开，只做前后衔接）：\n")
                     .append(crossMemory).append("\n");
         }
-        suffix.append("\n本章：").append(chapter).append("\n材料：\n");
+        suffix.append("\n本章：").append(chapter)
+                .append("（题目数量=").append(effectivePractice).append("）\n");
+        if (requirement != null && requirement.mode() != null) {
+            suffix.append("题量语义：").append(requirement.mode())
+                    .append("，目标=").append(requirement.target())
+                    .append("，最低=").append(requirement.minimum())
+                    .append("，用户上限=").append(requirement.userMaximum()).append("\n");
+        }
+        suffix.append("材料：\n");
         for (ChunkRow c : chunks) {
             String slot = citations.slot(c.id());
             if (slot == null) {
@@ -171,9 +202,9 @@ public class PromptBuilder {
 
     static String depthGuidance(String depth, String courseType) {
         String base = switch (depth == null ? "standard" : depth) {
-            case "brief" -> "深度要求（速览）：覆盖本章全部核心主题与必考公式，每条给出精炼结论、关键适用条件与 1 条核心易错提醒；适合考前快速过一遍骨架。";
-            case "deep" -> "深度要求（详解）：在标准深度基础上，进一步展开重要定理/公式的推导思路、不同题型/方法的选用决策对比、边界条件分析及典型例题演算要点。";
-            default -> "深度要求（标准）：完整覆盖本章知识主线；每个重点主题展开“核心概念/结论 + 公式与适用条件 + 标准解题流程（分步） + 易错点辨析”，必要时使用 <table> 做对比速查。";
+            case "brief" -> "深度要求（速览，本章正文建议约 800～1500 字）：覆盖本章全部核心主题与必考公式，每条给出精炼结论、关键适用条件与 1 条核心易错提醒；切勿过度展开，适合考前快速过一遍骨架。";
+            case "deep" -> "深度要求（详解，本章正文建议约 3500～5500 字）：在标准深度基础上，进一步展开重要定理/公式的推导思路、不同题型/方法的选用决策对比、边界条件分析及典型例题演算要点；保持条理紧凑，避免无意义重复。";
+            default -> "深度要求（标准，本章正文建议约 2000～3500 字）：完整覆盖本章知识主线；每个重点主题展开“核心概念/结论 + 公式与适用条件 + 标准解题流程（分步） + 易错点辨析”，必要时使用 Markdown 表格做对比速查。";
         };
         if ("LOOKUP".equals(courseType)) {
             return base + "\n开卷查阅补充要求：按主题完整建立可快速定位的知识条目，附关键概念/公式/算法步骤与横向对比表，并标清每个主题的原文页码入口，不配练习题。";

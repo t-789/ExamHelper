@@ -70,7 +70,9 @@ export function buildAgentTraceModel(detail) {
   const traces = Array.isArray(detail && detail.traces) ? detail.traces : [];
   const practices = Array.isArray(detail && detail.practices) ? detail.practices : [];
 
-  const projected = projectChapters(plan, sections, task.status, task.stopReason);
+  const runningIndices = Array.isArray(detail && detail.runningChapterIndices)
+    ? detail.runningChapterIndices : null;
+  const projected = projectChapters(plan, sections, task.status, task.stopReason, runningIndices);
   const sectionByIdx = new Map(sections.map(s => [Number(s.idx), s]));
   const sectionByName = new Map(sections.map(s => [String(s.chapter || ''), s]));
   const planByName = new Map(planChapters.map(c => [String(c.chapter || c.title || ''), c]));

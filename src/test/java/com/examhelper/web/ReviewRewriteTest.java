@@ -46,6 +46,8 @@ import org.springframework.test.web.servlet.MockMvc;
         "examhelper.review.llm-enabled=true",
         "examhelper.review.max-rewrite=1",
         "examhelper.review.context-chars=400",
+        "examhelper.review.async=false",
+        "examhelper.write.chapter-concurrency=1",
         "examhelper.auth.enabled=false"
 })
 class ReviewRewriteTest {

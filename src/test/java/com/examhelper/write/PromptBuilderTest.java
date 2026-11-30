@@ -18,13 +18,50 @@ class PromptBuilderTest {
     private final Course course = new Course("c1", "概率论", "HARD", 0);
 
     @Test
-    void formulaJsonExampleParsesWithLatexBackslashesIntact() throws Exception {
+    void formulaSectionedExampleIsPresentWithSingleBackslashLatex() {
         String system = PromptBuilder.FIXED_PREFIX;
-        String example = system.split("合法完整示例：", 2)[1].split("。", 2)[0];
-        var node = com.examhelper.util.Json.MAPPER.readTree(example);
-        assertEquals("<h2>运动学</h2><p>\\(v=\\frac{dx}{dt}\\) [S1]</p>",
-                node.path("html").asText());
-        assertTrue(node.path("practices").isArray());
+        assertTrue(system.contains("<<<CONTENT>>>"));
+        assertTrue(system.contains("<<<MEMORY>>>"));
+        assertTrue(system.contains("<<<CITATIONS>>>"));
+        assertTrue(system.contains("<<<PRACTICES>>>"));
+        assertTrue(system.contains("\\(v=\\frac{dx}{dt}\\) [S1]"));
+    }
+
+    @Test
+    void globalSkeletonIsByteIdenticalInCoursePrefixAcrossChapters() {
+        ChunkRow c1 = chunk("k1", "第一章材料");
+        ChunkRow c2 = chunk("k2", "第二章材料");
+        Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
+        String skeleton = "- 第一章：条件概率\n- 第二章：随机变量";
+
+        PromptBuilder.Prompt first = builder.build(course, "整理提纲", "第一章", "standard",
+                null, false, List.of(c1), docs, CitationMap.of(List.of(c1)), "", false,
+                List.of(), "", skeleton);
+        PromptBuilder.Prompt second = builder.build(course, "整理提纲", "第二章", "standard",
+                null, false, List.of(c2), docs, CitationMap.of(List.of(c2)), "", false,
+                List.of(), "", skeleton);
+
+        assertEquals(first.coursePrefix(), second.coursePrefix());
+        assertTrue(first.coursePrefix().contains("全课知识脉络"));
+        assertTrue(first.coursePrefix().contains(skeleton));
+        assertTrue(PromptBuilder.FIXED_PREFIX.contains("严禁"));
+        assertTrue(PromptBuilder.FIXED_PREFIX.contains("承上启下"));
+    }
+
+    @Test
+    void coursePrefixStaysByteIdenticalEvenWhenChapterPracticeCountDiffers() {
+        ChunkRow c1 = chunk("k1", "第一章材料");
+        ChunkRow c2 = chunk("k2", "第二章材料");
+        Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
+
+        PromptBuilder.Prompt first = builder.build(course, "整理提纲", "第一章", "standard",
+                2, false, List.of(c1), docs, CitationMap.of(List.of(c1)), "", false);
+        PromptBuilder.Prompt second = builder.build(course, "整理提纲", "第二章", "standard",
+                5, false, List.of(c2), docs, CitationMap.of(List.of(c2)), "", false);
+
+        assertEquals(first.coursePrefix(), second.coursePrefix());
+        assertTrue(first.variableSuffix().contains("题目数量=2"));
+        assertTrue(second.variableSuffix().contains("题目数量=5"));
     }
 
     @Test
@@ -80,9 +117,12 @@ class PromptBuilderTest {
         String deep = builder.build(course, "提纲", "第一章", "deep", 0, false,
                 List.of(c1), docs, map, "", false).coursePrefix();
 
-        assertTrue(brief.contains("深度要求（速览）"));
-        assertTrue(standard.contains("深度要求（标准）"));
-        assertTrue(deep.contains("深度要求（详解）"));
+        assertTrue(brief.contains("深度要求（速览"));
+        assertTrue(brief.contains("800～1500"));
+        assertTrue(standard.contains("深度要求（标准"));
+        assertTrue(standard.contains("2000～3500"));
+        assertTrue(deep.contains("深度要求（详解"));
+        assertTrue(deep.contains("3500～5500"));
     }
 
     @Test

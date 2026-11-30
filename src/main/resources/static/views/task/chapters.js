@@ -100,13 +100,52 @@ export function chapterRow(chapter, openMemories = null) {
   return h('div', { className: 'chapter-item', 'data-chapter': chapter.title }, children);
 }
 
-export function renderChapters(container, plan, sections, taskStatus, stopReason = '', openMemories = null) {
-  const chapters = projectChapters(plan, sections, taskStatus, stopReason);
+function renderGlobalSkeleton(skeleton, openPanels = null) {
+  const lines = String(skeleton ?? '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  const key = 'global-skeleton';
+  const isOpen = openPanels instanceof Set && openPanels.has(key);
+  const details = h('details', {
+    className: 'chapter-memory',
+    'data-panel-key': key,
+    open: isOpen ? '' : null
+  }, [
+    h('summary', { className: 'small', text: '全课知识骨架（预置跨章上下文，供并行各章衔接）' }),
+    h('ul', { className: 'memory-list' }, lines.map(line => h('li', { text: line.replace(/^[-•]\s*/, '') })))
+  ]);
+  details.open = isOpen;
+  details.addEventListener('toggle', () => {
+    if (!(openPanels instanceof Set)) return;
+    const expanded = Boolean(details.open || details.hasAttribute('open'));
+    if (expanded) openPanels.add(key);
+    else openPanels.delete(key);
+  });
+  return details;
+}
+
+export function renderChapters(
+  container,
+  plan,
+  sections,
+  taskStatus,
+  stopReason = '',
+  openMemories = null,
+  runningIndices = null,
+  openPanels = null
+) {
+  const chapters = projectChapters(plan, sections, taskStatus, stopReason, runningIndices);
   const progress = chapterProgress(chapters);
+  const runningCount = chapters.filter(c => c.state === 'RUNNING').length;
+  const countLabel = progress.total
+    ? `${progress.done} / ${progress.total} 章${runningCount > 1 ? ` · ${runningCount} 章并行生成中` : ''}`
+    : '';
   const children = [
     h('div', { className: 'row space-between' }, [
       h('h2', { text: '按章生成进度' }),
-      h('span', { className: 'muted small', text: progress.total ? `${progress.done} / ${progress.total} 章` : '' })
+      h('span', { className: 'muted small', text: countLabel })
     ])
   ];
   if (!chapters.length) {
@@ -121,6 +160,10 @@ export function renderChapters(container, plan, sections, taskStatus, stopReason
     'aria-valuemax': '100',
     'aria-valuenow': String(Math.round(progress.ratio * 100))
   }, [h('span', { style: `width:${Math.round(progress.ratio * 100)}%` })]));
+  const skeletonCard = renderGlobalSkeleton(plan && plan.globalSkeleton, openPanels);
+  if (skeletonCard) {
+    children.push(skeletonCard);
+  }
   children.push(h('div', { className: 'chapter-list' }, chapters.map(chapter => chapterRow(chapter, openMemories))));
   replaceChildren(container, children);
 }
