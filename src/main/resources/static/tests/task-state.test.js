@@ -152,6 +152,44 @@ export default {
     ['计划缺失时安全返回空章节', () => {
       deepEqual(projectChapters(null, null, 'RUNNING'), []);
       deepEqual(projectChapters({}, [], 'DONE'), []);
+    }],
+    ['运行中轮询刷新不收回已展开的跨章摘要', async () => {
+      const host = document.createElement('main');
+      const polls = [];
+      let sections = [{ idx: 0, chapter: '第一章 绪论', memory: '第一章跨章摘要正文' }];
+      let status = 'RUNNING';
+      await renderTask({
+        host,
+        route: { params: { id: 't-mem' } },
+        polling: { start: (_key, fn) => polls.push(fn) },
+        api: {
+          get: async url => url.endsWith('/tokens') ? {} : {
+            task: { id: 't-mem', courseId: 'c1', status },
+            sections,
+            plan: PLAN,
+            tokens: { promptTokens: 100, completionTokens: 50 }
+          }
+        }
+      });
+      const firstDetails = host.querySelector('details');
+      equal(!!firstDetails, true);
+      firstDetails.open = true;
+      firstDetails.setAttribute('open', '');
+
+      // 1. 数据未变化时轮询不重建 DOM，摘要保持展开
+      await polls[0]();
+      equal(host.querySelector('details').open, true);
+
+      // 2. 第二章完成后触发重绘，第一章摘要依然保持展开
+      sections = [
+        { idx: 0, chapter: '第一章 绪论', memory: '第一章跨章摘要正文' },
+        { idx: 1, chapter: '第二章 线性表', memory: '第二章跨章摘要正文' }
+      ];
+      status = 'DONE';
+      await polls[0]();
+      const restored = host.querySelectorAll('details')[0];
+      equal(restored.open, true);
+      equal(restored.hasAttribute('open'), true);
     }]
   ]
 };

@@ -105,10 +105,16 @@ export async function renderTask(ctx) {
   }
 
   const view = restoreTaskCancelState(detail);
+  const openMemories = new Set();
   let latest = detail;
+  let lastFingerprint = '';
 
   function draw() {
-    renderDetail(ctx, latest, view, requestCancel, requestRetry);
+    syncOpenMemories(host, openMemories);
+    const nextFingerprint = detailFingerprint(latest, view);
+    if (nextFingerprint === lastFingerprint) return;
+    lastFingerprint = nextFingerprint;
+    renderDetail(ctx, latest, view, requestCancel, requestRetry, openMemories);
   }
 
   async function requestRetry() {
@@ -203,7 +209,45 @@ export async function renderTask(ctx) {
   }
 }
 
-function renderDetail(ctx, detail, view, onCancel, onRetry) {
+function syncOpenMemories(host, openMemories) {
+  if (!host || typeof host.querySelectorAll !== 'function') return;
+  const nodes = host.querySelectorAll('details');
+  if (!nodes || !nodes.length) return;
+  nodes.forEach(details => {
+    const key = details.getAttribute('data-memory-key');
+    if (!key) return;
+    const expanded = Boolean(details.open || details.hasAttribute('open'));
+    if (expanded) openMemories.add(key);
+    else openMemories.delete(key);
+  });
+}
+
+function detailFingerprint(detail, view) {
+  const task = detail && detail.task || {};
+  const sections = Array.isArray(detail && detail.sections) ? detail.sections : [];
+  const warnings = Array.isArray(detail && detail.warnings) ? detail.warnings : [];
+  const totals = computeTokenTotals(detail && detail.tokens || {});
+  const softTimeout = Boolean(view.stopping && shouldShowSoftTimeout({
+    stopping: true,
+    requestedAt: view.requestedAt
+  }));
+  return JSON.stringify({
+    status: task.status || '',
+    stopReason: task.stopReason || '',
+    error: task.error || '',
+    finishedAt: task.finishedAt || 0,
+    stopping: !!view.stopping,
+    retrying: !!view.retrying,
+    softTimeout,
+    sections: sections.map(s => [s.idx, s.chapter, s.inputTokens || 0, s.outputTokens || 0, s.memory || '']),
+    planChapters: Array.isArray(detail && detail.plan && detail.plan.chapters)
+      ? detail.plan.chapters.map(c => c.chapter || c.title || '') : [],
+    tokens: [totals.input, totals.cacheHit, totals.output, totals.total],
+    warnings
+  });
+}
+
+function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories) {
   const { host } = ctx;
   const task = detail.task || {};
   const sections = Array.isArray(detail.sections) ? detail.sections : [];
@@ -213,7 +257,7 @@ function renderDetail(ctx, detail, view, onCancel, onRetry) {
   const canOpenGuide = task.status === 'DONE' || sections.length > 0;
 
   const chapterHost = h('section', { className: 'card' });
-  renderChapters(chapterHost, plan, sections, task.status, task.stopReason);
+  renderChapters(chapterHost, plan, sections, task.status, task.stopReason, openMemories);
 
   const children = [
     header(detail, ctx, view, onCancel, onRetry),

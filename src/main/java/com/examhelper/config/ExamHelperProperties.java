@@ -1,6 +1,7 @@
 package com.examhelper.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 @ConfigurationProperties(prefix = "examhelper")
 public record ExamHelperProperties(
@@ -29,7 +30,15 @@ public record ExamHelperProperties(
     }
 
     // maxOutputTokens/maxInputChars/maxChapters/taskTokenBudget 仅兼容旧装配参数，不再用于限额。
-    public record Index(int batchSize, int concurrency, String llmEnabled, int maxOutputTokens) {
+    public record Index(int batchSize, int concurrency, String llmEnabled, int maxOutputTokens,
+                        int batchConcurrency) {
+        @ConstructorBinding
+        public Index {
+        }
+
+        public Index(int batchSize, int concurrency, String llmEnabled, int maxOutputTokens) {
+            this(batchSize, concurrency, llmEnabled, maxOutputTokens, 1);
+        }
     }
 
     public record Plan(int defaultBudget, String defaultDepth, int maxChapters) {

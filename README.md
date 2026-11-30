@@ -21,7 +21,7 @@
 | 溯源 | `CitationMap` 显式绑定槽位与 chunkId；知识点统一由程序补齐 `.topic` 容器与优先级字段，在线与下载共用同一筛选结构 |
 | Reviewer | 规则 R1–R6 落库 + LLM 逐章复核；仅致命项触发重写，**重写上限为任务级累计**；达到上限后只保留标记 |
 | 失败与中断 | 运行中、后续章节失败或重启中断时均保留已完成章节的预览/下载；运行中打开指南会标注「仍在生成 · 可读已完成章节」；进程重启后残留生成任务标记为 `FAILED` + `TASK_INTERRUPTED` |
-| 用户与认证 | 邀请码注册、PBKDF2 加盐哈希、服务端会话 Cookie、登录失败锁定、越权 404、管理员后台 |
+| 用户与认证 | 开放自由注册（可通过 `EXAMHELPER_INVITE_REQUIRED=true` 开启邀请码门槛）、PBKDF2 加盐哈希、服务端会话 Cookie、登录失败锁定、越权 404、管理员后台 |
 | 额度 | 用户日额度与服务器每日总额度双闸门；索引与生成入口先校验额度，再校验模型可用性 |
 | token 看板 | 记录 `prompt_tokens` / `prompt_cache_hit_tokens` / `completion_tokens` 与耗时，按 agent/章节聚合 |
 | 真题题库 | 独立题目单元、章节匹配、结构化 S/P 配题与跨章复用（schema v6） |
@@ -54,7 +54,7 @@ java -jar target/examhelper-0.1.0.jar
 
 - 镜像采用多阶段构建，**无需本地预置 jar**；首次构建会在镜像内执行 Maven 打包。
 - `SERVER_PORT` 只决定宿主机映射端口，容器内固定监听 `8080`；健康检查与映射一致。
-- 脚本首次部署会要求管理员初始密码；非交互运行请提前在 `.env` 或环境变量设置。先登录管理员后台生成邀请码，再注册普通用户使用课程功能。
+- 脚本首次部署会要求管理员初始密码；非交互运行请提前在 `.env` 或环境变量设置。普通用户可直接注册使用；管理员可登录后台管理用户与日额度。
 - 密钥输入不回显，`.env` 权限设为 `600`；Docker 构建上下文排除 `.env`、运行数据和本地材料。
 - 需要预装 Docker Engine/Desktop、Compose 插件与 curl；Docker 引擎须已运行。脚本不自动安装系统软件。
 - 健康检查针对本次容器：缺 Key 不影响登录/上传与健康状态。宿主机改端口示例：在 `.env` 设置 `SERVER_PORT=18080`；云端需放行对应安全组端口。
@@ -89,13 +89,14 @@ java -jar target/examhelper-0.1.0.jar
 | `EXAMHELPER_LLM_MOCK` | `false` | 仅测试可设为 `true` |
 | `EXAMHELPER_INDEX_BATCH` | `20` | 每批索引块数 |
 | `EXAMHELPER_INDEX_CONCURRENCY` | `3` | 全进程最大并行索引执行体数；同一课程仍只算一个 |
+| `EXAMHELPER_INDEX_BATCH_CONCURRENCY` | `4` | 单课程分批索引的 LLM 并发数 |
 | `EXAMHELPER_INDEX_LLM` | `auto` | 有 Key 时调用 flash；生产无 Key 拒绝索引 |
 | `EXAMHELPER_UPLOAD_CHUNK_SIZE` | `8MB` | 分片大小，允许 1～16 MiB |
 | `EXAMHELPER_UPLOAD_SESSION_TTL_HOURS` | `24` | 未完成上传会话过期小时数 |
 | `EXAMHELPER_UPLOAD_CLEANUP_INTERVAL_MINUTES` | `60` | 过期上传会话清理间隔 |
-| `EXAMHELPER_PLAN_BUDGET` | `4000` | 每章材料 token 预算 |
+| `EXAMHELPER_PLAN_BUDGET` | `10000` | 每章材料 token 预算 |
 | `EXAMHELPER_PLAN_DEPTH` | `standard` | 默认内容深度 |
-| `EXAMHELPER_RETRIEVE_MAX_CHUNKS` | `8` | 每章标准深度检索块数上限（brief/2、deep×3） |
+| `EXAMHELPER_RETRIEVE_MAX_CHUNKS` | `24` | 每章标准深度检索块数上限（brief 减半、deep 加倍） |
 | `EXAMHELPER_REVIEW_LLM` | `true` | 有 Key 时逐章 LLM 复核；`false` 只跑规则 |
 | `EXAMHELPER_REVIEW_MAX_REWRITE` | `1` | **任务级累计**重写上限 |
 | `EXAMHELPER_REVIEW_CONTEXT_CHARS` | `400` | 复核时每条被引材料送入的摘录长度 |
@@ -131,10 +132,29 @@ DeepSeek [官方接口文档](https://api-docs.deepseek.com/api/create-chat-comp
 | `EXAMHELPER_CSRF_ENABLED` | `true` | 写接口要求 `X-Requested-With: XMLHttpRequest` |
 | `EXAMHELPER_INVITE_LENGTH` | `8` | 邀请码长度 |
 | `EXAMHELPER_INVITE_MAX_GENERATE` | `50` | 单次批量生成上限 |
-| `EXAMHELPER_INVITE_REQUIRED` | `true` | 注册是否必须携带邀请码 |
+| `EXAMHELPER_INVITE_REQUIRED` | `false` | 注册是否必须携带邀请码（默认开放自由注册） |
 
 > `.env` 不会被 Spring Boot 自动读取；`application.yml` 已配置 `spring.config.import: optional:file:.env[.properties]`，
 > Docker Compose 另通过 `env_file` 注入。修改环境变量后需重启应用。
+
+### 华为云 ECS 线上部署与本地 Docker 兜底
+
+1. **云端 ECS 部署（x86_64）**：
+   - 将 `project/` 同步至云主机，按需配置 `.env`（`EXAMHELPER_LLM_API_KEY`、`EXAMHELPER_ADMIN_PASSWORD`、`EXAMHELPER_INVITE_REQUIRED=false` 及日额度），执行 `./install.sh` 一键构建启动，并在安全组放行 `SERVER_PORT`（默认 `8080`）。
+   - 若国内 ECS 直连 Maven Central / Docker Hub 较慢，可配置 Docker 镜像加速，或传入 Maven 镜像构建参数：
+     ```bash
+     docker compose build --build-arg MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
+     docker compose up -d
+     ```
+   - 也可在本地 Mac 交叉构建并导出镜像包传输至 ECS：
+     ```bash
+     docker buildx build --platform linux/amd64 -t examhelper:0.1.0 --load .
+     docker save examhelper:0.1.0 | gzip > examhelper-amd64.tar.gz
+     # 上传到 ECS 后执行：docker load < examhelper-amd64.tar.gz && docker compose up -d --no-build
+     ```
+2. **本地 Docker 兜底与演示数据迁移**：
+   - 若需将云端已索引的预置演示课程随身携带，打包并同步云端 `project/data/`（含 `examhelper.db` 与 `output/`）到本地 `project/data/`。
+   - 答辩现场若出现断网或云端不可用，在本地 `project/` 执行 `./install.sh`（或 `docker compose up -d`），1 分钟内即可在 `http://localhost:8080/` 拉起与线上一致的预置课程与已生成指南。
 
 ## API 概览
 

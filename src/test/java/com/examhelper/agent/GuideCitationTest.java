@@ -16,7 +16,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** 高危急回归：plan.chunkIds 顺序被打乱后，出处锚点仍必须指向原页。 */
+/** 高危急回归：plan.chunkIds 顺序被打乱后，出处锚点仍必须指向原页；同时验证出处摘要与清洗输出。 */
 class GuideCitationTest {
 
     @TempDir
@@ -28,8 +28,11 @@ class GuideCitationTest {
         db.init();
         db.insertCourse(new Course("c1", "概率论", "HARD", 0));
         db.insertDocument(doc("d1"), "sha");
-        db.insertChunk(chunk("k1", 3, "第一段：条件概率定义"));
+        String longSummary = "这是一段超过六十个字但不到一百八十个字的完整中文摘要，用来确认出处索引不会像过去那样被生硬截断到六十个字导致语义缺失。";
+        db.insertChunk(new ChunkRow("k1", "d1", "c1", 0, 3, 3, "SLIDE", "h",
+                "q 第一段：条件概率定义\n\uFFFD \uFFFD \uFFFD", 10, longSummary, "必会"));
         db.insertChunk(chunk("k2", 7, "第二段：全概率公式"));
+        db.upsertChunkIndex("k1", longSummary, "[\"条件概率\",\"乘法公式\"]", "必会", "LLM");
 
         List<SectionRow> sections = List.of(new SectionRow("s1", "t1", 0, "第一章",
                 "<p>知识点甲 [S1]</p><p>知识点乙 [S2]</p>", "{}", 0, 0));
@@ -48,6 +51,12 @@ class GuideCitationTest {
         assertTrue(html.contains("href=\"#src-k2\""), "S2 应指向 k2");
         assertTrue(html.contains("第 3 张"), "k1 的定位应为第 3 张");
         assertTrue(html.contains("第 7 张"), "k2 的定位应为第 7 张");
+        assertTrue(html.contains(longSummary), "出处索引应展示完整摘要而非 60 字截断");
+        assertTrue(html.contains("class=\"kp-tag\">条件概率</span>"));
+        assertTrue(html.contains("展开原始抽取文本（供核对）"));
+        assertTrue(html.contains("提示：本页包含公式或图示"));
+        assertTrue(html.contains("• 第一段：条件概率定义"));
+        assertFalse(html.contains("\uFFFD"), "展示文本不应残留 U+FFFD");
     }
 
     @Test
@@ -74,8 +83,8 @@ class GuideCitationTest {
         return new ExamHelperProperties(dir.toString(), "",
                 new ExamHelperProperties.Llm("", "", "flash", "pro", 180, "true", 3),
                 new ExamHelperProperties.Index(20, 3, "auto", 6144),
-                new ExamHelperProperties.Plan(4000, "standard", 30),
-                new ExamHelperProperties.Retrieve(8),
+                new ExamHelperProperties.Plan(10000, "standard", 30),
+                new ExamHelperProperties.Retrieve(24),
                 new ExamHelperProperties.Write(3000, 12000),
                 new ExamHelperProperties.Review(false, 1, 400, ""),
                 new ExamHelperProperties.Quota(false, 200000, 1000000, 200, 2000000),

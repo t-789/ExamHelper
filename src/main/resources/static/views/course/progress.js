@@ -110,12 +110,9 @@ export function describeFileProgress(state = {}) {
   };
 }
 
-/** 片段显示值每秒向目标推进 1，保证用户看到 1→2→3 的连续变化，不超前于后端。 */
-export function nextDisplayProcessed(current, target) {
-  const from = Math.max(0, Number(current) || 0);
-  const to = Math.max(0, Number(target) || 0);
-  if (from >= to) return to;
-  return Math.min(to, from + 1);
+/** 直接同步到后端真实已处理片段数，不再滞后 +1，进度条由 CSS transition 平滑过渡。 */
+export function nextDisplayProcessed(_current, target) {
+  return Math.max(0, Number(target) || 0);
 }
 
 /** ETA 锚点递减：仅在收到新进度时重置锚点，两次刷新之间每秒减 1，最低 1 秒。 */
@@ -168,11 +165,7 @@ export function createProgressDisplay(clock = () => Date.now()) {
       target = view.processed;
       etaAnchor = anchorFor(view, state, clock);
     }
-    if (processed > view.processed) processed = view.processed;
-    const phase = String(state && state.phase || '').toUpperCase();
-    const chunkPhase = running && (phase === '' || phase === 'CHUNK_INDEX'
-      || phase === 'INDEXING' || phase === 'SUMMARIZE');
-    if (!chunkPhase || !running) processed = view.processed;
+    processed = view.processed;
     if (!running) etaAnchor = null;
     return { runChanged: false, processed, target, etaAnchor };
   }
@@ -196,6 +189,8 @@ export function progressView(state = {}) {
   const total = Math.max(0, Number(state.total) || 0);
   const processed = Math.min(total, Math.max(0, Number(state.processed) || 0));
   const runProcessed = Math.max(0, Number(state.runProcessed) || 0);
+  const batchIndex = Math.max(0, Number(state.batchIndex) || 0);
+  const batchCount = Math.max(0, Number(state.batchCount) || 0);
   const elapsedMs = Math.max(0, Number(state.elapsedMs) || 0);
   const remaining = Math.max(0, total - processed);
   const percent = total > 0 ? Math.floor((processed / total) * 100) : 0;
@@ -208,6 +203,8 @@ export function progressView(state = {}) {
     total,
     processed,
     runProcessed,
+    batchIndex,
+    batchCount,
     remaining,
     percent,
     files,

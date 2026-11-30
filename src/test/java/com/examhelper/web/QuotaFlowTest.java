@@ -59,7 +59,8 @@ import org.springframework.test.web.servlet.MockMvc;
         "examhelper.quota.task-token-budget=500",
         "examhelper.quota.min-required-tokens=200",
         "examhelper.review.llm-enabled=false",
-        "examhelper.review.max-rewrite=0"
+        "examhelper.review.max-rewrite=0",
+        "examhelper.index.batch-concurrency=1"
 })
 class QuotaFlowTest {
 

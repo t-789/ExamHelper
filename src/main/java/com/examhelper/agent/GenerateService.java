@@ -516,18 +516,24 @@ public class GenerateService {
     }
 
     private int budgetFor(Course course, String depth) {
-        int budget = switch (course.type()) {
-            case "PASS" -> 2500;
-            case "LOOKUP" -> 1800;
-            default -> props.plan().defaultBudget();
+        return budgetFor(course == null ? "HARD" : course.type(), depth,
+                props.plan().defaultBudget());
+    }
+
+    static int budgetFor(String courseType, String depth, int defaultBudget) {
+        int base = Math.max(2000, defaultBudget);
+        int courseBudget = switch (courseType == null ? "HARD" : courseType) {
+            case "PASS" -> (int) Math.round(base * 0.85);
+            case "LOOKUP" -> base;
+            default -> base;
         };
         if ("deep".equals(depth)) {
-            return budget * 2;
+            return (int) Math.round(courseBudget * 1.8);
         }
         if ("brief".equals(depth)) {
-            return Math.max(800, budget / 2);
+            return Math.max(2500, (int) Math.round(courseBudget * 0.55));
         }
-        return budget;
+        return courseBudget;
     }
 
     /** 有详细范围时全部章节仍生成：detail 章 deep，其余 standard；无 detail 沿用整体深度。 */
@@ -539,7 +545,7 @@ public class GenerateService {
         return spec.detailIndexes().contains(number) ? "deep" : "standard";
     }
 
-    /** 题量分配：每章固定题量优先；总数按章均分，余数优先给详细章节。 */
+    /** 题量分配：每章固定题量优先；有 detail 优先分配，否则余数按均匀步长跨章分布。 */
     static Map<String, Integer> allocatePractice(PlanSpec spec, List<Chapter> chapters) {
         Map<String, Integer> result = new java.util.LinkedHashMap<>();
         if (chapters == null || chapters.isEmpty()) {
@@ -558,28 +564,42 @@ public class GenerateService {
         }
         int base = total / chapters.size();
         int remainder = total % chapters.size();
-        List<Chapter> order = new ArrayList<>(chapters);
-        order.sort(java.util.Comparator.comparingInt(chapter -> {
-            int number = KnowledgeMap.chapterNumber(chapter.name());
-            return spec.detailIndexes() != null && spec.detailIndexes().contains(number) ? 0 : 1;
-        }));
-        for (int i = 0; i < order.size(); i++) {
-            int count = base + (i < remainder ? 1 : 0);
+        if (spec.detailIndexes() != null && !spec.detailIndexes().isEmpty()) {
+            List<Chapter> order = new ArrayList<>(chapters);
+            order.sort(java.util.Comparator.comparingInt(chapter -> {
+                int number = KnowledgeMap.chapterNumber(chapter.name());
+                return spec.detailIndexes().contains(number) ? 0 : 1;
+            }));
+            for (int i = 0; i < order.size(); i++) {
+                int count = base + (i < remainder ? 1 : 0);
+                if (count > 0) {
+                    result.put(order.get(i).name(), count);
+                }
+            }
+            return result;
+        }
+        Set<Integer> extra = new HashSet<>();
+        for (int i = 0; i < remainder; i++) {
+            int idx = (int) ((long) i * chapters.size() / remainder);
+            extra.add(idx);
+        }
+        for (int i = 0; i < chapters.size(); i++) {
+            int count = base + (extra.contains(i) ? 1 : 0);
             if (count > 0) {
-                result.put(order.get(i).name(), count);
+                result.put(chapters.get(i).name(), count);
             }
         }
         return result;
     }
 
-    /** 每章块数上限随深度自适应：deep=3×基准，brief=基准/2，standard=基准。 */
+    /** 每章块数上限随深度自适应：brief=ceil(0.5×) 下限 4（不超过基准），standard=基准，deep=2×基准。 */
     static int maxChunksForDepth(int base, String depth) {
         int safeBase = Math.max(1, base);
         if ("deep".equals(depth)) {
-            return safeBase * 3;
+            return Math.max(safeBase + 1, safeBase * 2);
         }
         if ("brief".equals(depth)) {
-            return Math.max(1, safeBase / 2);
+            return Math.min(safeBase, Math.max(4, (int) Math.ceil(safeBase * 0.5)));
         }
         return safeBase;
     }
@@ -724,7 +744,14 @@ public class GenerateService {
                     plan.chapters().stream().map(PlanChapter::chapter).toList(), task.request());
             boolean practiceAllowed = !"LOOKUP".equals(course.type()) && !spec.formulaOnly();
             Map<String, DocumentRow> docs = new HashMap<>();
-            db.listDocuments(task.courseId()).forEach(d -> docs.put(d.id(), d));
+            List<DocumentRow> allDocs = db.listDocuments(task.courseId());
+            allDocs.forEach(d -> docs.put(d.id(), d));
+            List<ChunkRow> allChunks = db.listChunks(task.courseId());
+            Map<String, List<ChunkRow>> chapterAllChunks = new LinkedHashMap<>();
+            for (Chapter ch : KnowledgeMap.buildReview(allDocs, allChunks)) {
+                chapterAllChunks.put(ch.name(), ch.chunks());
+            }
+            Map<String, List<String>> kpByChunk = db.chunkKnowledgePointsByCourse(task.courseId());
 
             List<SectionMemory> memories = new ArrayList<>();
             List<String> warnings = new ArrayList<>();
@@ -775,10 +802,13 @@ public class GenerateService {
                         cp.chapter(), requirement, taskId);
                 CitationMap citations = CitationMap.ofMap(cp.citations());
                 String crossMemory = MemoryCompressor.render(memories, 1600);
+                String chapterOutline = buildChapterOutline(
+                        chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
+                        cp.chunkIds(), docs, kpByChunk);
                 PromptBuilder.Prompt prompt = promptBuilder.build(course, executeRequest,
                         cp.chapter(), cp.depth() == null ? "standard" : cp.depth(),
                         requirement, false, chunks, docs, citations, crossMemory,
-                        "LOOKUP".equals(course.type()), pack.materials());
+                        "LOOKUP".equals(course.type()), pack.materials(), chapterOutline);
 
                 WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
                         citations, warnings);
@@ -1036,6 +1066,141 @@ public class GenerateService {
             }
         }
         return chunks;
+    }
+
+    /** 为本章未选入精读的页面生成紧凑索引清单（上限 3200 字符），严禁含 [S] 槽位。 */
+    static String buildChapterOutline(List<ChunkRow> chapterChunks, List<String> selectedChunkIds,
+                                      Map<String, DocumentRow> docs,
+                                      Map<String, List<String>> kpByChunk) {
+        if (chapterChunks == null || chapterChunks.isEmpty()) {
+            return "";
+        }
+        Set<String> selected = selectedChunkIds == null ? Set.of() : new HashSet<>(selectedChunkIds);
+        Map<String, Integer> docOrder = new HashMap<>();
+        for (ChunkRow c : chapterChunks) {
+            docOrder.putIfAbsent(c.documentId(), docOrder.size());
+        }
+        List<ChunkRow> remaining = new ArrayList<>();
+        for (ChunkRow c : chapterChunks) {
+            if (!selected.contains(c.id())) {
+                remaining.add(c);
+            }
+        }
+        if (remaining.isEmpty()) {
+            return "";
+        }
+        remaining.sort(java.util.Comparator
+                .comparingInt((ChunkRow c) -> docOrder.getOrDefault(c.documentId(), Integer.MAX_VALUE))
+                .thenComparingInt(ChunkRow::locStart)
+                .thenComparingInt(ChunkRow::seq));
+
+        List<String> lines = new ArrayList<>(remaining.size());
+        int totalChars = 0;
+        for (ChunkRow c : remaining) {
+            String line = formatOutlineLine(c, docs, kpByChunk);
+            lines.add(line);
+            totalChars += line.length() + 1;
+        }
+        int maxChars = 3200;
+        if (totalChars <= maxChars) {
+            return String.join("\n", lines);
+        }
+
+        String footer = "\n（本章共 " + chapterChunks.size() + " 页，已精读 "
+                + (chapterChunks.size() - remaining.size())
+                + " 页，其余摘要已按章节脉络抽样列出）";
+        int budget = maxChars - footer.length();
+        if (budget <= 0) {
+            return "";
+        }
+        Set<Integer> chosen = new java.util.TreeSet<>();
+        int used = 0;
+        // 先均布抽取必会/常考块
+        List<Integer> important = new ArrayList<>();
+        for (int i = 0; i < remaining.size(); i++) {
+            String p = remaining.get(i).priority();
+            if ("必会".equals(p) || "常考".equals(p)) {
+                important.add(i);
+            }
+        }
+        used = sampleIndicesIntoBudget(important, lines, chosen, used, budget);
+        // 再从全部剩余页按均匀步长补齐脉络
+        if (used < budget) {
+            List<Integer> allIndices = new ArrayList<>(remaining.size());
+            for (int i = 0; i < remaining.size(); i++) {
+                if (!chosen.contains(i)) {
+                    allIndices.add(i);
+                }
+            }
+            sampleIndicesIntoBudget(allIndices, lines, chosen, used, budget);
+        }
+        if (chosen.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int idx : chosen) {
+            if (!out.isEmpty()) {
+                out.append('\n');
+            }
+            out.append(lines.get(idx));
+        }
+        out.append(footer);
+        return out.toString();
+    }
+
+    private static int sampleIndicesIntoBudget(List<Integer> candidates, List<String> lines,
+                                               Set<Integer> chosen, int used, int budget) {
+        if (candidates.isEmpty()) {
+            return used;
+        }
+        int n = candidates.size();
+        int step = Math.max(1, n / 24);
+        for (int offset = 0; offset < step; offset++) {
+            for (int pos = offset; pos < n; pos += step) {
+                int idx = candidates.get(pos);
+                if (chosen.contains(idx)) {
+                    continue;
+                }
+                int add = lines.get(idx).length() + (chosen.isEmpty() ? 0 : 1);
+                if (used + add > budget) {
+                    continue;
+                }
+                chosen.add(idx);
+                used += add;
+            }
+        }
+        return used;
+    }
+
+    private static String formatOutlineLine(ChunkRow c, Map<String, DocumentRow> docs,
+                                            Map<String, List<String>> kpByChunk) {
+        DocumentRow doc = docs == null ? null : docs.get(c.documentId());
+        String relPath = doc == null || doc.relPath() == null ? "未知文件" : doc.relPath();
+        int slash = relPath.lastIndexOf('/');
+        String shortName = slash >= 0 ? relPath.substring(slash + 1) : relPath;
+        String unit = PromptBuilder.locUnit(c.locKind());
+        String priority = c.priority() == null || c.priority().isBlank() ? "了解" : c.priority();
+        String rawSummary = c.summary() == null ? "" : c.summary().replaceAll("\\s+", " ").strip();
+        rawSummary = CITATION.matcher(rawSummary).replaceAll("");
+        if (rawSummary.length() > 90) {
+            rawSummary = rawSummary.substring(0, 90) + "…";
+        }
+        StringBuilder line = new StringBuilder();
+        line.append("- 《").append(shortName).append("》第 ").append(c.locStart())
+                .append(" ").append(unit).append(" [").append(priority).append("]：")
+                .append(rawSummary);
+        List<String> kps = kpByChunk == null ? List.of() : kpByChunk.getOrDefault(c.id(), List.of());
+        if (!kps.isEmpty()) {
+            List<String> cleanKps = kps.stream()
+                    .map(s -> CITATION.matcher(s).replaceAll("").strip())
+                    .filter(s -> !s.isEmpty())
+                    .limit(4)
+                    .toList();
+            if (!cleanKps.isEmpty()) {
+                line.append("（关键词：").append(String.join("、", cleanKps)).append("）");
+            }
+        }
+        return line.toString();
     }
 
     // ---------------- Reviewer ----------------

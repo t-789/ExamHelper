@@ -4,10 +4,9 @@ import org.apache.pdfbox.pdmodel.font.encoding.GlyphList;
 import org.apache.pdfbox.pdmodel.font.encoding.SymbolEncoding;
 
 /**
- * 清洗 PDF 抽取文本中的 Adobe Symbol 字体私用区字符（U+F000–U+F0FF）。
- * 这些字符是 PDFBox 在缺少 ToUnicode 映射时对 Symbol 字体的兜底编码，
- * 直接复用 PDFBox 自带的 SymbolEncoding + Adobe Glyph List 还原为标准 Unicode，
- * 不手写映射表，避免希腊字母/数学符号被误改。
+ * 清洗 PDF 抽取文本中的 Adobe Symbol / Wingdings 私用区字符（U+F000–U+F0FF、U+F8E5–U+F8FE）。
+ * 优先复用 PDFBox 自带的 SymbolEncoding + Adobe Glyph List 还原标准 Unicode；
+ * 无法映射的括号分段与 Wingdings 项目符号做保守清洗，避免私用区乱码入库或污染展示。
  */
 public final class SymbolFontNormalizer {
 
@@ -21,17 +20,52 @@ public final class SymbolFontNormalizer {
         StringBuilder out = null;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if ((c >= 0xF000 && c <= 0xF0FF) || (c >= 0xF8F1 && c <= 0xF8F4)) {
+            if (isTargetPua(c)) {
                 if (out == null) {
                     out = new StringBuilder(text.length());
                     out.append(text, 0, i);
                 }
-                out.append(toUnicode(c));
+                String mapped = toUnicode(c);
+                if (mapped.length() == 1 && isPrivateUse(mapped.charAt(0))) {
+                    if (c >= 0xF8E5 && c <= 0xF8FE) {
+                        out.append(' ');
+                    } else if (isLineStart(text, i)) {
+                        out.append("• ");
+                        if (i + 1 < text.length() && (text.charAt(i + 1) == ' ' || text.charAt(i + 1) == '\t')) {
+                            i++;
+                        }
+                    } else {
+                        out.append(' ');
+                    }
+                } else {
+                    out.append(mapped);
+                }
             } else if (out != null) {
                 out.append(c);
             }
         }
         return out == null ? text : out.toString();
+    }
+
+    private static boolean isTargetPua(char c) {
+        return (c >= 0xF000 && c <= 0xF0FF) || (c >= 0xF8E5 && c <= 0xF8FE);
+    }
+
+    private static boolean isPrivateUse(char c) {
+        return c >= 0xE000 && c <= 0xF8FF;
+    }
+
+    private static boolean isLineStart(String text, int index) {
+        for (int j = index - 1; j >= 0; j--) {
+            char ch = text.charAt(j);
+            if (ch == '\n' || ch == '\r') {
+                return true;
+            }
+            if (ch != ' ' && ch != '\t') {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String toUnicode(char pua) {
@@ -52,6 +86,9 @@ public final class SymbolFontNormalizer {
             default:
                 break;
         }
+        if (pua >= 0xF8E5 && pua <= 0xF8FE) {
+            return String.valueOf(pua);
+        }
         String name = SymbolEncoding.INSTANCE.getName(pua & 0xFF);
         if (name == null) {
             return String.valueOf(pua);
@@ -64,7 +101,7 @@ public final class SymbolFontNormalizer {
         if (depth < 2 && unicode.length() == 1) {
             char mapped = unicode.charAt(0);
             if (mapped != pua && ((mapped >= 0xF000 && mapped <= 0xF0FF)
-                    || (mapped >= 0xF8F1 && mapped <= 0xF8F4))) {
+                    || (mapped >= 0xF8E5 && mapped <= 0xF8FE))) {
                 return toUnicode(mapped, depth + 1);
             }
         }

@@ -69,7 +69,8 @@ public class GuideAssembler {
             index++;
         }
 
-        String sourceIndex = buildSourceIndex(cited, docs) + buildPracticeIndex(citedUnits);
+        String sourceIndex = buildSourceIndex(cited, docs,
+                db.chunkKnowledgePointsByCourse(course.id())) + buildPracticeIndex(citedUnits);
         String materialNotes = buildMaterialNotes(docs);
         int fileCount = (int) docs.values().stream()
                 .filter(d -> "OK".equals(d.status())).count();
@@ -143,7 +144,8 @@ public class GuideAssembler {
         return sb.toString();
     }
 
-    private String buildSourceIndex(Map<String, ChunkRow> cited, Map<String, DocumentRow> docs) {
+    private String buildSourceIndex(Map<String, ChunkRow> cited, Map<String, DocumentRow> docs,
+                                    Map<String, List<String>> kpByChunk) {
         if (cited.isEmpty()) {
             return "<p class=\"muted\">本章程未产生可索引的出处。</p>";
         }
@@ -154,14 +156,39 @@ public class GuideAssembler {
         }).thenComparingInt(ChunkRow::locStart));
         StringBuilder sb = new StringBuilder();
         sb.append("<table class=\"source-table\"><thead><tr>")
-                .append("<th>出处</th><th>位置</th><th>内容摘要</th></tr></thead><tbody>");
+                .append("<th>出处</th><th>位置</th><th>内容摘要与原文</th></tr></thead><tbody>");
         for (ChunkRow c : sorted) {
             DocumentRow d = docs.get(c.documentId());
+            String summary = trim(c.summary(), 180);
+            List<String> kps = kpByChunk == null
+                    ? List.of() : kpByChunk.getOrDefault(c.id(), List.of());
+            com.examhelper.ingest.CitationTextCleaner.Cleaned cleaned =
+                    com.examhelper.ingest.CitationTextCleaner.formatForDisplay(c.text());
             sb.append("<tr id=\"src-").append(c.id()).append("\"><td>")
                     .append(esc(d == null ? "未知文件" : d.relPath())).append("</td><td>")
                     .append(loc(c)).append(" ").append(unit(c)).append("</td><td>")
-                    .append("<details><summary>").append(esc(trim(c.summary(), 60)))
-                    .append("</summary><pre>").append(esc(c.text()))
+                    .append("<div class=\"source-summary\">")
+                    .append(esc(summary.isBlank() ? "（暂无摘要）" : summary))
+                    .append("</div>");
+            if (!kps.isEmpty()) {
+                sb.append("<div class=\"kp-tags\">");
+                int count = 0;
+                for (String kp : kps) {
+                    if (kp == null || kp.isBlank()) {
+                        continue;
+                    }
+                    sb.append("<span class=\"kp-tag\">").append(esc(kp)).append("</span>");
+                    if (++count >= 5) {
+                        break;
+                    }
+                }
+                sb.append("</div>");
+            }
+            sb.append("<details><summary>展开原始抽取文本（供核对）</summary>");
+            if (cleaned.hasFormulaGap()) {
+                sb.append("<p class=\"note\">提示：本页包含公式或图示，自动抽取文本可能不完整，请对照原课件核对。</p>");
+            }
+            sb.append("<pre>").append(esc(cleaned.text()))
                     .append("</pre></details></td></tr>");
         }
         sb.append("</tbody></table>");
@@ -260,8 +287,14 @@ public class GuideAssembler {
                     sb.append("-").append(location.locEnd());
                 }
             }
-            sb.append("</td><td><pre>").append(esc(unit.fullText()))
-                    .append("</pre></td></tr>");
+            com.examhelper.ingest.CitationTextCleaner.Cleaned cleaned =
+                    com.examhelper.ingest.CitationTextCleaner.formatForDisplay(unit.fullText());
+            sb.append("</td><td><details><summary>展开完整题目原文</summary>");
+            if (cleaned.hasFormulaGap()) {
+                sb.append("<p class=\"note\">提示：本题包含公式或图示，自动抽取文本可能不完整，请对照原试卷核对。</p>");
+            }
+            sb.append("<pre>").append(esc(cleaned.text()))
+                    .append("</pre></details></td></tr>");
         }
         return sb.append("</tbody></table>").toString();
     }
@@ -438,6 +471,12 @@ public class GuideAssembler {
             .source-table pre {
               white-space: pre-wrap; word-break: break-word; margin: 6px 0 0;
               font-family: inherit; font-size: .88rem; color: var(--muted);
+            }
+            .source-summary { margin-bottom: 6px; color: var(--text); }
+            .kp-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+            .kp-tag {
+              display: inline-block; font-size: .78rem; padding: 1px 8px;
+              border-radius: 999px; background: #eef1f4; color: #334155;
             }
             details summary { cursor: pointer; color: var(--muted); }
             .table-wrap { overflow-x: auto; }

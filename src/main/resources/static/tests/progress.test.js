@@ -69,18 +69,23 @@ export default {
       equal(view.processed, 4);
       equal(view.remaining, 6);
       equal(view.percent, 40);
+      equal(view.batchIndex, 0);
+      equal(view.batchCount, 0);
       equal(view.etaMs, 30000);
       equal(view.etaLabel, '约 30 秒');
       equal(view.stage, '片段索引');
       equal(view.files.length, 3);
       equal(view.elapsedLabel, '10 秒');
     }],
-    ['显示片段数每秒推进 1 且不超前', () => {
-      equal(nextDisplayProcessed(0, 10), 1);
-      equal(nextDisplayProcessed(9, 10), 10);
+    ['显示片段数与后端真实 processed 即时同步且不滞后', () => {
+      equal(nextDisplayProcessed(0, 10), 10);
+      equal(nextDisplayProcessed(0, 80), 80);
       equal(nextDisplayProcessed(10, 10), 10);
       equal(nextDisplayProcessed(12, 10), 10);
       equal(nextDisplayProcessed(-3, -1), 0);
+      const batchView = progressView({ total: 100, processed: 40, batchIndex: 2, batchCount: 5 });
+      equal(batchView.batchIndex, 2);
+      equal(batchView.batchCount, 5);
     }],
     ['ETA 锚点每秒递减且最低 1 秒', () => {
       equal(tickEta(30, 1000, 1000), 30);
@@ -196,7 +201,7 @@ export default {
       equal(display.processed(), 4);
       equal(display.etaAnchor().seconds, 30);
       display.tick({ processed: 10 });
-      equal(display.processed(), 5);
+      equal(display.processed(), 10);
       now = 11000;
       equal(tickEta(display.etaAnchor().seconds, display.etaAnchor().at, now), 20);
       display.adopt(
@@ -208,14 +213,12 @@ export default {
       equal(display.target(), 0);
       equal(display.etaAnchor(), null);
     }],
-    ['本地平滑显示不超前真实 processed', () => {
+    ['真实进度大跨度推进与回退均准确同步', () => {
       const display = createProgressDisplay(() => 1000);
       display.adopt({ runId: 'r', running: true, phase: 'CHUNK_INDEX' }, { processed: 2, etaMs: 10000 });
       equal(display.processed(), 2);
-      display.tick({ processed: 5 });
-      equal(display.processed(), 3);
-      display.tick({ processed: 5 });
-      equal(display.processed(), 4);
+      display.tick({ processed: 25 });
+      equal(display.processed(), 25);
       display.adopt({ runId: 'r', running: true, phase: 'CHUNK_INDEX' }, { processed: 2, etaMs: null });
       equal(display.processed(), 2);
       display.tick({ processed: 1 });

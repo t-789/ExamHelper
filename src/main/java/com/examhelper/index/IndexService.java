@@ -74,6 +74,7 @@ public class IndexService {
         private volatile int totalFiles;
         private volatile int processedFiles;
         private volatile int batchIndex;
+        private volatile int completedBatches;
         private volatile int batchCount;
         private volatile int currentFileOverflow;
         private volatile int mapVersion;
@@ -488,11 +489,11 @@ public class IndexService {
 
             @Override
             public void onBatchStart(int batchIndex, List<String> files, int overflow) {
-                ctx.batchIndex = batchIndex;
+                ctx.batchIndex = Math.max(ctx.batchIndex, batchIndex);
                 ctx.currentFiles = files == null ? List.of() : List.copyOf(files);
                 ctx.currentFileOverflow = Math.max(0, overflow);
                 snapshots.saveBatchStart(new BatchStart(ctx.jobId, ctx.runId, ctx.phase,
-                        batchIndex, ctx.batchCount, Json.write(ctx.currentFiles),
+                        ctx.batchIndex, ctx.batchCount, Json.write(ctx.currentFiles),
                         ctx.currentFileOverflow, ctx.total, ctx.processed, ctx.totalFiles,
                         ctx.processedFiles, failedFiles(ctx), now()));
             }
@@ -502,6 +503,9 @@ public class IndexService {
                 if (delta == null) {
                     return;
                 }
+                ctx.completedBatches++;
+                ctx.batchIndex = Math.max(ctx.batchIndex,
+                        Math.min(ctx.batchCount, ctx.completedBatches));
                 ctx.processed = Math.min(ctx.total,
                         Math.max(0, ctx.processed + delta.processed()));
                 ctx.runProcessed += Math.max(0, delta.processed());
@@ -537,6 +541,19 @@ public class IndexService {
             @Override
             public boolean shouldStop() {
                 return ctx.degraded || db.hasPendingIndexStop(ctx.runId);
+            }
+
+            @Override
+            public int maxBatchConcurrency(int configured) {
+                if (props.quota() == null || !props.quota().enabled()) {
+                    return configured;
+                }
+                long minRemaining = quotaService.serverSnapshot().remaining();
+                if (ownerId != null && !ownerId.isBlank()) {
+                    minRemaining = Math.min(minRemaining,
+                            quotaService.snapshot(ownerId).remaining());
+                }
+                return Math.max(1, (int) Math.min(configured, minRemaining / 10_000L));
             }
         };
     }

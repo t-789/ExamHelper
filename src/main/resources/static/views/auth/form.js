@@ -9,7 +9,7 @@ import {
 } from '../../model.js';
 
 const LOGIN_FIELDS = ['username', 'password'];
-const REGISTER_FIELDS = ['username', 'displayName', 'password', 'confirmPassword', 'inviteCode'];
+const REGISTER_FIELDS = ['username', 'displayName', 'password', 'confirmPassword'];
 
 function field(options) {
   const id = `auth-${options.name}`;
@@ -104,15 +104,6 @@ export function renderAuthView(ctx, mode) {
       autocomplete: 'new-password',
       hint: '请再次输入密码'
     }));
-    form.appendChild(field({
-      name: 'inviteCode',
-      label: '邀请码',
-      value: values.inviteCode,
-      autocomplete: 'off',
-      placeholder: '8 位邀请码',
-      uppercase: true,
-      hint: '邀请码仅用于注册，每个邀请码只能注册一个用户'
-    }));
   }
 
   const errorBox = h('div', { className: 'notice notice-error', role: 'alert', hidden: 'hidden' }, []);
@@ -194,7 +185,7 @@ export function renderAuthView(ctx, mode) {
         })
       ]),
       form,
-      h('p', { className: 'small muted auth-foot', text: '注册需要管理员发放的邀请码；邀请码不增加额度。' })
+      h('p', { className: 'small muted auth-foot', text: '注册后即可上传课程资料并生成复习指南，账号享有每日免费额度。' })
     ])
   ]));
   return form;

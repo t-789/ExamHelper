@@ -134,8 +134,8 @@ export async function renderUserDetail(container, ctx, userId) {
         infoRow('累计用量', formatNumber(user.totalUsed)),
         infoRow('注册时间', formatDateTime(user.createdAt)),
         infoRow('最近登录', formatDateTime(user.lastLoginAt)),
-        infoRow('注册邀请码', user.inviteCode || '—')
-      ]),
+        user.inviteCode ? infoRow('注册邀请码', user.inviteCode) : null
+      ].filter(Boolean)),
       h('p', { className: 'muted small', text: '响应不包含密码哈希、会话标识等敏感信息。' })
     ]),
     actionHost,

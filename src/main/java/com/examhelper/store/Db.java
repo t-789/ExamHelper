@@ -736,6 +736,55 @@ public class Db {
                 chunkId, summary, knowledgePoints, priority, source, System.currentTimeMillis());
     }
 
+    public synchronized java.util.Map<String, List<String>> chunkKnowledgePointsByCourse(String courseId) {
+        java.util.Map<String, List<String>> result = new java.util.LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT ci.chunk_id, ci.knowledge_points FROM chunk_index ci
+                JOIN chunk c ON c.id = ci.chunk_id WHERE c.course_id = ?""")) {
+            ps.setString(1, courseId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String chunkId = rs.getString("chunk_id");
+                    List<String> points = parseKnowledgePoints(rs.getString("knowledge_points"));
+                    if (!points.isEmpty()) {
+                        result.put(chunkId, points);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("查询知识点失败", e);
+        }
+        return result;
+    }
+
+    public synchronized List<String> chunkKnowledgePoints(String chunkId) {
+        return query("SELECT knowledge_points FROM chunk_index WHERE chunk_id = ?",
+                rs -> parseKnowledgePoints(rs.getString("knowledge_points")), chunkId)
+                .stream().findFirst().orElse(List.of());
+    }
+
+    private static List<String> parseKnowledgePoints(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node = com.examhelper.util.Json.MAPPER.readTree(raw);
+            if (!node.isArray()) {
+                return List.of();
+            }
+            List<String> points = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode item : node) {
+                String value = item.asText("").strip();
+                if (!value.isEmpty() && !points.contains(value)) {
+                    points.add(value);
+                }
+            }
+            return List.copyOf(points);
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
     public synchronized void saveKnowledgeMap(String courseId, String treeJson, int chunkCount,
                                               int estTokens) {
         KnowledgeMapRow latest = latestKnowledgeMap(courseId);

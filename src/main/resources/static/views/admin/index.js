@@ -6,7 +6,6 @@ import { renderAudit } from './audit.js';
 
 const TABS = [
   { name: 'admin', label: '用户管理' },
-  { name: 'adminInvites', label: '邀请码' },
   { name: 'adminAudit', label: '操作记录' }
 ];
 

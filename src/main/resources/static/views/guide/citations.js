@@ -21,9 +21,14 @@ export function locationLabel(chunk) {
   return `第 ${start}–${end} ${unit}`;
 }
 
-function citationContent(payload) {
+export function citationContent(payload = {}) {
   const chunk = payload.chunk || {};
   const document = payload.document || {};
+  const knowledgePoints = Array.isArray(payload.knowledgePoints)
+    ? payload.knowledgePoints.filter(Boolean).slice(0, 5)
+    : [];
+  const summary = chunk.summary ? String(chunk.summary).trim() : '';
+  const displayText = payload.displayText || chunk.text || '该片段没有可展示的原文。';
   return h('div', { className: 'citation-detail' }, [
     h('dl', { className: 'citation-meta' }, [
       h('dt', { text: '文件' }),
@@ -33,9 +38,18 @@ function citationContent(payload) {
       h('dt', { text: '类型' }),
       h('dd', { text: document.ext ? String(document.ext).toUpperCase() : '—' })
     ]),
+    (summary || knowledgePoints.length) ? h('h3', { text: '本页摘要' }) : null,
+    summary ? h('p', { className: 'citation-summary', text: summary }) : null,
+    knowledgePoints.length ? h('div', { className: 'kp-tags' },
+      knowledgePoints.map(kp => h('span', { className: 'kp-tag', text: String(kp) }))
+    ) : null,
     h('h3', { text: '原文片段' }),
-    h('pre', { className: 'citation-text', text: chunk.text || '该片段没有可展示的原文。' })
-  ]);
+    payload.hasFormulaGap ? h('p', {
+      className: 'small muted citation-formula-note',
+      text: '提示：本页包含公式或图示，自动抽取文本可能不完整，请对照原课件核对。'
+    }) : null,
+    h('pre', { className: 'citation-text', text: displayText })
+  ].filter(Boolean));
 }
 
 export function questionUnitContent(unit) {

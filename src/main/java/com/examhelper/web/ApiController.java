@@ -656,9 +656,14 @@ public class ApiController {
         }
         requireCourse(chunk.courseId());
         DocumentRow doc = db.getDocument(chunk.documentId());
+        com.examhelper.ingest.CitationTextCleaner.Cleaned cleaned =
+                com.examhelper.ingest.CitationTextCleaner.formatForDisplay(chunk.text());
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("chunk", chunk);
         resp.put("document", doc);
+        resp.put("displayText", cleaned.text());
+        resp.put("hasFormulaGap", cleaned.hasFormulaGap());
+        resp.put("knowledgePoints", db.chunkKnowledgePoints(chunk.id()));
         return resp;
     }
 

@@ -52,6 +52,7 @@ import org.springframework.test.web.servlet.MvcResult;
         "examhelper.review.llm-enabled=false",
         "examhelper.review.max-rewrite=0",
         "examhelper.index.batch-size=1",
+        "examhelper.index.batch-concurrency=1",
         "examhelper.index.concurrency=3"
 })
 class IndexSoftTimeoutTest {

@@ -32,6 +32,8 @@ examhelper:
     batch-size: ${EXAMHELPER_INDEX_BATCH:20}
     # 全进程最大并行索引执行体数；同一课程仍只算一个执行体
     concurrency: ${EXAMHELPER_INDEX_CONCURRENCY:3}
+    # 单课程分批 LLM 并发数
+    batch-concurrency: ${EXAMHELPER_INDEX_BATCH_CONCURRENCY:4}
     # auto：有 Key 时调用 flash；生产无 Key 时拒绝索引
     llm-enabled: ${EXAMHELPER_INDEX_LLM:auto}
   upload:
@@ -40,10 +42,10 @@ examhelper:
     session-ttl-hours: ${EXAMHELPER_UPLOAD_SESSION_TTL_HOURS:24}
     cleanup-interval-minutes: ${EXAMHELPER_UPLOAD_CLEANUP_INTERVAL_MINUTES:60}
   plan:
-    default-budget: ${EXAMHELPER_PLAN_BUDGET:4000}
+    default-budget: ${EXAMHELPER_PLAN_BUDGET:10000}
     default-depth: ${EXAMHELPER_PLAN_DEPTH:standard}
   retrieve:
-    max-chunks-per-chapter: ${EXAMHELPER_RETRIEVE_MAX_CHUNKS:8}
+    max-chunks-per-chapter: ${EXAMHELPER_RETRIEVE_MAX_CHUNKS:24}
   review:
     # 有 Key 时对每章做一次 LLM 复核；无 Key 或置 false 时只跑规则质检
     llm-enabled: ${EXAMHELPER_REVIEW_LLM:true}
@@ -78,7 +80,7 @@ examhelper:
     length: ${EXAMHELPER_INVITE_LENGTH:8}
     default-bonus-tokens: ${EXAMHELPER_INVITE_BONUS_TOKENS:50000}
     max-generate-per-request: ${EXAMHELPER_INVITE_MAX_GENERATE:50}
-    required: ${EXAMHELPER_INVITE_REQUIRED:true}
+    required: ${EXAMHELPER_INVITE_REQUIRED:false}
 
 logging:
   level:

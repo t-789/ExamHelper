@@ -23,7 +23,8 @@ import org.springframework.test.web.servlet.MockMvc;
         "examhelper.llm.api-key=",
         "examhelper.auth.enabled=true",
         "examhelper.auth.admin-password=",
-        "examhelper.llm.mock=false"
+        "examhelper.llm.mock=false",
+        "examhelper.quota.server-daily-token-limit=2000000"
 })
 class HealthConfigTest {
 

@@ -137,7 +137,7 @@ export default {
       equal(shouldStopIndexPolling(projectIndexState({ status: 'RUNNING' })), false);
       equal(shouldStopIndexPolling(projectIndexState(null)), false);
     }],
-    ['本地 1 秒平滑不超前于后端且不发请求', () => {
+    ['进度显示与后端真实值实时同步且不超前', () => {
       const initial = projectIndexState({
         status: 'RUNNING',
         phase: 'CHUNK_INDEX',
@@ -159,11 +159,8 @@ export default {
       const nextView = progressView(next);
       display.adopt(next, nextView);
       equal(display.target(), 5);
-      equal(display.processed(), 2, '后端跳变时本地显示不得瞬间超前');
-      equal(display.tick(nextView), 3);
-      equal(display.tick(nextView), 4);
-      equal(display.tick(nextView), 5);
-      equal(display.tick(nextView), 5, '平滑值不得超过后端目标');
+      equal(display.processed(), 5, '后端完成 5 片时进度条应立即同步到 5');
+      equal(display.tick(nextView), 5, '显示值不得超过后端目标');
     }],
     ['30 秒软超时口径保持不变', () => {
       equal(shouldShowSoftTimeout({

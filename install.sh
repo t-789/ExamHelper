@@ -62,7 +62,7 @@ if [ -z "$admin_password" ] || [ "$admin_password" = '""' ] || [ "$admin_passwor
     set_env EXAMHELPER_ADMIN_PASSWORD "$admin_password"
     refresh_config
   else
-    fail "请在 .env 或环境变量设置 EXAMHELPER_ADMIN_PASSWORD（首次启动需要管理员创建邀请码）。"
+    fail "请在 .env 或环境变量设置 EXAMHELPER_ADMIN_PASSWORD（用于首次启动创建管理员账号，管理用户与额度）。"
   fi
 fi
 api_key="$(config_value EXAMHELPER_LLM_API_KEY)"
@@ -82,7 +82,7 @@ for ((i=0; i<60; i++)); do
       mapping="$(docker compose port examhelper 8080)"
       port="${mapping##*:}"
       info "启动成功：http://localhost:${port}/"
-      info "先使用管理员账户（默认 admin）登录后台生成邀请码，再注册普通用户使用课程功能。"
+      info "普通用户可直接打开页面注册使用；如需管理用户和调整额度，可使用管理员账户（默认 admin）登录后台。"
       exit 0
     fi
     if [ "$health" = unhealthy ] || [ "$health" = exited ]; then

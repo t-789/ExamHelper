@@ -123,12 +123,12 @@ export default {
       equal(savingRate(50, 100), 0.5);
       equal(savingRate(200, 100), -1);
     }],
-    ['注册表单四项必填', () => {
+    ['注册表单三项核心字段必填且免邀请码即可通过', () => {
       const errors = validateRegisterForm({});
       equal(errors.username, '请输入用户名');
       equal(errors.displayName, '请输入显示名称');
       equal(errors.password, '请输入密码');
-      equal(errors.inviteCode, '请输入邀请码');
+      equal(errors.inviteCode, undefined);
     }],
     ['INTERRUPTED 是非终态且不显示运行中', () => {
       const state = projectIndexState({

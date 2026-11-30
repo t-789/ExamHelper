@@ -21,9 +21,12 @@ class SymbolFontNormalizerTest {
     }
 
     @Test
-    void keepsPlainTextAndUnknownPrivateUse() {
+    void normalizesUnmappedWingdingsBulletsAndBracketPieces() {
+        assertEquals("• 列表项一\n  • 列表项二",
+                SymbolFontNormalizer.normalize("\uF097 列表项一\n  \uF07F 列表项二"));
+        assertEquals("a b", SymbolFontNormalizer.normalize("a\uF8EBb"));
+        assertEquals("x y", SymbolFontNormalizer.normalize("x\uF000y"));
         assertEquals("普通文本 ABC 123", SymbolFontNormalizer.normalize("普通文本 ABC 123"));
-        assertEquals("x\uF000y", SymbolFontNormalizer.normalize("x\uF000y"));
         assertEquals("", SymbolFontNormalizer.normalize(null));
     }
 }

@@ -27,6 +27,14 @@ class ConfigContractTest {
         assertNull(env.getProperty("examhelper.plan.max-chapters", Integer.class));
         assertEquals(2000000,
                 env.getProperty("examhelper.quota.server-daily-token-limit", Long.class));
+        assertEquals(10000, env.getProperty("examhelper.plan.default-budget", Integer.class));
+        assertEquals(24,
+                env.getProperty("examhelper.retrieve.max-chunks-per-chapter", Integer.class));
+        assertEquals(Boolean.FALSE,
+                env.getProperty("examhelper.invite.required", Boolean.class));
+        assertEquals(4, env.getProperty("examhelper.index.batch-concurrency", Integer.class));
+        assertEquals(Boolean.TRUE,
+                env.getProperty("examhelper.review.llm-enabled", Boolean.class));
 
         assertEquals(DataSize.ofMegabytes(8),
                 env.getProperty("examhelper.upload.chunk-size", DataSize.class));

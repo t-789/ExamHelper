@@ -46,7 +46,6 @@ class PromptBuilderTest {
 
     @Test
     void variableSuffixContainsOnlyCurrentChapterMaterial() {
-        ChunkRow c1 = chunk("k1", "第一章材料");
         ChunkRow c2 = chunk("k2", "第二章材料");
         Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
         PromptBuilder.Prompt prompt = builder.build(course, "整理第二章", "第二章", "standard",
@@ -65,6 +64,40 @@ class PromptBuilderTest {
                 0, false, List.of(c1), Map.of("d1", doc("d1")),
                 CitationMap.of(List.of(c1)), "", true);
         assertTrue(prompt.user().contains("不要生成练习题"));
+        assertTrue(prompt.coursePrefix().contains("开卷查阅补充要求"));
+    }
+
+    @Test
+    void depthGuidanceDifferentiatesBriefStandardAndDeep() {
+        ChunkRow c1 = chunk("k1", "材料");
+        Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
+        CitationMap map = CitationMap.of(List.of(c1));
+
+        String brief = builder.build(course, "提纲", "第一章", "brief", 0, false,
+                List.of(c1), docs, map, "", false).coursePrefix();
+        String standard = builder.build(course, "提纲", "第一章", "standard", 0, false,
+                List.of(c1), docs, map, "", false).coursePrefix();
+        String deep = builder.build(course, "提纲", "第一章", "deep", 0, false,
+                List.of(c1), docs, map, "", false).coursePrefix();
+
+        assertTrue(brief.contains("深度要求（速览）"));
+        assertTrue(standard.contains("深度要求（标准）"));
+        assertTrue(deep.contains("深度要求（详解）"));
+    }
+
+    @Test
+    void rendersChapterOutlineWithoutGrantingCitationSlotsAndPreserves2400Chars() {
+        String longText = "A".repeat(2000) + "尾段关键步骤";
+        ChunkRow c1 = chunk("k1", longText);
+        Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
+        PromptBuilder.Prompt prompt = builder.build(course, "提纲", "第一章", "standard",
+                null, false, List.of(c1), docs, CitationMap.of(List.of(c1)), "", false,
+                List.of(), "- 《a.pptx》第 5 张 [常考]：补充主题");
+
+        assertTrue(prompt.variableSuffix().contains("尾段关键步骤"), "2400 字符内的文本不应被过早截断");
+        assertTrue(prompt.variableSuffix().contains("本章其余页面索引清单"));
+        assertTrue(prompt.variableSuffix().contains("- 《a.pptx》第 5 张 [常考]：补充主题"));
+        assertTrue(prompt.variableSuffix().contains("严禁为其编造 [S] 槽位"));
     }
 
     private static ChunkRow chunk(String id, String text) {

@@ -6,7 +6,7 @@ function stateBadge(chapter) {
   return h('span', { className: `badge ${className}`, text: chapter.label });
 }
 
-export function chapterRow(chapter) {
+export function chapterRow(chapter, openMemories = null) {
   const children = [
     h('div', { className: 'grow' }, [
       h('div', { className: 'chapter-title', text: `${chapter.idx + 1}. ${chapter.title}` }),
@@ -20,17 +20,31 @@ export function chapterRow(chapter) {
     stateBadge(chapter)
   ];
   if (chapter.memory) {
-    children.push(h('details', { className: 'chapter-memory' }, [
+    const key = String(chapter.idx);
+    const isOpen = openMemories instanceof Set && openMemories.has(key);
+    const details = h('details', {
+      className: 'chapter-memory',
+      'data-memory-key': key,
+      open: isOpen ? '' : null
+    }, [
       h('summary', { className: 'small', text: '跨章摘要（section_memory，非课件原文）' }),
       h('p', { className: 'small memory-text', text: chapter.memory })
-    ]));
+    ]);
+    details.open = isOpen;
+    details.addEventListener('toggle', () => {
+      if (!(openMemories instanceof Set)) return;
+      const expanded = details.open || details.hasAttribute('open');
+      if (expanded) openMemories.add(key);
+      else openMemories.delete(key);
+    });
+    children.push(details);
   } else if (chapter.state === 'DONE') {
     children.push(h('span', { className: 'muted small', text: '尚未产生跨章摘要' }));
   }
   return h('div', { className: 'chapter-item', 'data-chapter': chapter.title }, children);
 }
 
-export function renderChapters(container, plan, sections, taskStatus, stopReason = '') {
+export function renderChapters(container, plan, sections, taskStatus, stopReason = '', openMemories = null) {
   const chapters = projectChapters(plan, sections, taskStatus, stopReason);
   const progress = chapterProgress(chapters);
   const children = [
@@ -51,6 +65,6 @@ export function renderChapters(container, plan, sections, taskStatus, stopReason
     'aria-valuemax': '100',
     'aria-valuenow': String(Math.round(progress.ratio * 100))
   }, [h('span', { style: `width:${Math.round(progress.ratio * 100)}%` })]));
-  children.push(h('div', { className: 'chapter-list' }, chapters.map(chapterRow)));
+  children.push(h('div', { className: 'chapter-list' }, chapters.map(chapter => chapterRow(chapter, openMemories))));
   replaceChildren(container, children);
 }

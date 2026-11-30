@@ -65,6 +65,10 @@ public class ChunkIndexer {
         default boolean shouldStop() {
             return false;
         }
+
+        default int maxBatchConcurrency(int configured) {
+            return configured;
+        }
     }
 
     public record Delta(int processed, int failed, int promptTokens, int completionTokens,
@@ -148,70 +152,210 @@ public class ChunkIndexer {
         int promptTokens = 0;
         int completionTokens = 0;
         boolean stopped = false;
-        int batchIndex = 0;
+        int configuredConcurrency = props.index() == null ? 1 : props.index().batchConcurrency();
+        int clamped = Math.max(1, Math.min(8, configuredConcurrency <= 0 ? 1 : configuredConcurrency));
+        int effectiveWorkers = useLlm && batchCount > 1
+                ? Math.max(1, Math.min(clamped, progress.maxBatchConcurrency(clamped)))
+                : 1;
 
-        for (int from = 0; from < todo.size(); from += batchSize) {
-            batchIndex++;
-            if (!beforeBatch(progress, batchIndex) || shouldStop(progress)) {
-                stopped = true;
-                log.info("index batch stop course={} {} batch={}/{} processed={} reason=candidate",
-                        courseId, context(indexRunId), batchIndex, batchCount,
-                        chunks.size() - todo.size() + indexed);
-                break;
-            }
-            List<ChunkRow> batch = todo.subList(from, Math.min(todo.size(), from + batchSize));
-            FilePlan plan = currentFiles(batch, pathByDocument);
-            notifyBatchStart(progress, batchIndex, plan.preview(), plan.overflow());
-            log.info("index batch start course={} {} batch={}/{} chunks={} files={}",
-                    courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
-                    summarize(plan));
-
-            int deltaProcessed = 0;
-            int deltaFailed = 0;
-            int batchPromptTokens = 0;
-            int batchCompletionTokens = 0;
-            Set<String> failedDocuments = new LinkedHashSet<>();
-            List<ChunkIndexChange> changes;
-            if (useLlm) {
-                try {
-                    LlmClient.LlmResult result = llm.chat(ownerId, indexRunId,
-                            "course:" + courseId, "Indexer", null, "flash", SYSTEM,
-                            buildUser(batch), true, 0);
-                    batchPromptTokens = result.promptTokens();
-                    batchCompletionTokens = result.completionTokens();
-                    promptTokens += batchPromptTokens;
-                    completionTokens += batchCompletionTokens;
-                    changes = llmChanges(batch, result.content());
-                    deltaProcessed = changes.size();
-                    log.info("index batch done course={} {} batch={}/{} chunks={} indexed={} "
-                                    + "files={}", courseId, context(indexRunId), batchIndex,
-                            batchCount, batch.size(), changes.size(), summarize(plan));
-                } catch (Exception e) {
-                    failed++;
-                    deltaFailed = 1;
-                    for (ChunkRow c : batch) {
-                        failedDocuments.add(c.documentId());
-                    }
-                    changes = ruleChanges(batch);
-                    deltaProcessed = changes.size();
-                    log.warn("index batch failed course={} {} batch={}/{} files={} reason={}",
+        if (effectiveWorkers <= 1) {
+            int batchIndex = 0;
+            for (int from = 0; from < todo.size(); from += batchSize) {
+                batchIndex++;
+                if (!beforeBatch(progress, batchIndex) || shouldStop(progress)) {
+                    stopped = true;
+                    log.info("index batch stop course={} {} batch={}/{} processed={} reason=candidate",
                             courseId, context(indexRunId), batchIndex, batchCount,
-                            summarize(plan), abbreviate(e.toString()));
+                            chunks.size() - todo.size() + indexed);
+                    break;
                 }
-            } else {
-                changes = ruleChanges(batch);
-                deltaProcessed = changes.size();
-                log.info("index batch done course={} {} batch={}/{} chunks={} mode=rule files={}",
+                List<ChunkRow> batch = todo.subList(from, Math.min(todo.size(), from + batchSize));
+                FilePlan plan = currentFiles(batch, pathByDocument);
+                notifyBatchStart(progress, batchIndex, plan.preview(), plan.overflow());
+                log.info("index batch start course={} {} batch={}/{} chunks={} files={}",
                         courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
                         summarize(plan));
+
+                BatchOutcome outcome = processBatch(courseId, ownerId, indexRunId, useLlm,
+                        batchIndex, batchCount, batch, plan);
+                promptTokens += outcome.promptTokens();
+                completionTokens += outcome.completionTokens();
+                failed += outcome.failed();
+                committer.commit(outcome.changes());
+                indexed += outcome.changes().size();
+                notifyBatchEnd(progress, outcome.delta());
             }
-            committer.commit(changes);
-            indexed += changes.size();
-            notifyBatchEnd(progress, new Delta(deltaProcessed, deltaFailed,
-                    batchPromptTokens, batchCompletionTokens, failedDocuments));
+        } else {
+            int totalBatches = batchCount;
+            java.util.concurrent.atomic.AtomicInteger threadSeq =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(effectiveWorkers, r -> {
+                        Thread t = new Thread(r, "examhelper-index-batch-"
+                                + threadSeq.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    });
+            try {
+                java.util.concurrent.CompletionService<BatchOutcome> ecs =
+                        new java.util.concurrent.ExecutorCompletionService<>(pool);
+                Map<Integer, List<ChunkRow>> activeBatches = new java.util.LinkedHashMap<>();
+                Map<Integer, java.util.concurrent.Future<BatchOutcome>> futures =
+                        new java.util.LinkedHashMap<>();
+                int nextBatchIndex = 0;
+                int from = 0;
+                Map<String, String> parentMdc = MDC.getCopyOfContextMap();
+
+                while (from < todo.size() && !stopped) {
+                    if (activeBatches.size() >= effectiveWorkers) {
+                        BatchOutcome outcome = takeCompleted(ecs);
+                        activeBatches.remove(outcome.batchIndex());
+                        futures.remove(outcome.batchIndex());
+                        promptTokens += outcome.promptTokens();
+                        completionTokens += outcome.completionTokens();
+                        failed += outcome.failed();
+                        committer.commit(outcome.changes());
+                        indexed += outcome.changes().size();
+                        notifyBatchEnd(progress, outcome.delta());
+                    }
+                    nextBatchIndex++;
+                    if (!beforeBatch(progress, nextBatchIndex) || shouldStop(progress)) {
+                        stopped = true;
+                        log.info("index batch stop course={} {} batch={}/{} processed={} reason=candidate",
+                                courseId, context(indexRunId), nextBatchIndex, totalBatches,
+                                chunks.size() - todo.size() + indexed);
+                        break;
+                    }
+                    List<ChunkRow> batch = List.copyOf(
+                            todo.subList(from, Math.min(todo.size(), from + batchSize)));
+                    from += batchSize;
+                    FilePlan plan = currentFiles(batch, pathByDocument);
+                    activeBatches.put(nextBatchIndex, batch);
+                    FilePlan combinedPlan = combinedActiveFiles(activeBatches, pathByDocument);
+                    notifyBatchStart(progress, nextBatchIndex,
+                            combinedPlan.preview(), combinedPlan.overflow());
+                    log.info("index batch start course={} {} batch={}/{} chunks={} files={}",
+                            courseId, context(indexRunId), nextBatchIndex, totalBatches,
+                            batch.size(), summarize(plan));
+
+                    int submittedBatchIndex = nextBatchIndex;
+                    java.util.concurrent.Future<BatchOutcome> future = ecs.submit(() -> {
+                        Map<String, String> prev = MDC.getCopyOfContextMap();
+                        if (parentMdc != null) {
+                            MDC.setContextMap(parentMdc);
+                        } else {
+                            MDC.clear();
+                        }
+                        try {
+                            return processBatch(courseId, ownerId, indexRunId, true,
+                                    submittedBatchIndex, totalBatches, batch, plan);
+                        } finally {
+                            if (prev != null) {
+                                MDC.setContextMap(prev);
+                            } else {
+                                MDC.clear();
+                            }
+                        }
+                    });
+                    futures.put(submittedBatchIndex, future);
+                }
+
+                while (!activeBatches.isEmpty()) {
+                    BatchOutcome outcome = takeCompleted(ecs);
+                    activeBatches.remove(outcome.batchIndex());
+                    futures.remove(outcome.batchIndex());
+                    promptTokens += outcome.promptTokens();
+                    completionTokens += outcome.completionTokens();
+                    failed += outcome.failed();
+                    committer.commit(outcome.changes());
+                    indexed += outcome.changes().size();
+                    notifyBatchEnd(progress, outcome.delta());
+                }
+            } catch (RuntimeException e) {
+                pool.shutdownNow();
+                throw e;
+            } finally {
+                pool.shutdownNow();
+            }
         }
         return new Result(useLlm ? "llm" : "offline", chunks.size(), indexed,
                 chunks.size() - todo.size(), failed, promptTokens, completionTokens, stopped);
+    }
+
+    private record BatchOutcome(int batchIndex, List<ChunkIndexChange> changes, Delta delta,
+                                int promptTokens, int completionTokens, int failed) {
+    }
+
+    private BatchOutcome processBatch(String courseId, String ownerId, String indexRunId,
+                                      boolean useLlm, int batchIndex, int batchCount,
+                                      List<ChunkRow> batch, FilePlan plan) {
+        int deltaFailed = 0;
+        int batchPromptTokens = 0;
+        int batchCompletionTokens = 0;
+        Set<String> failedDocuments = new java.util.LinkedHashSet<>();
+        List<ChunkIndexChange> changes;
+        if (useLlm) {
+            try {
+                LlmClient.LlmResult result = llm.chat(ownerId, indexRunId,
+                        "course:" + courseId, "Indexer", null, "flash", SYSTEM,
+                        buildUser(batch), true, 0);
+                batchPromptTokens = result.promptTokens();
+                batchCompletionTokens = result.completionTokens();
+                changes = llmChanges(batch, result.content());
+                log.info("index batch done course={} {} batch={}/{} chunks={} indexed={} files={}",
+                        courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
+                        changes.size(), summarize(plan));
+            } catch (Exception e) {
+                deltaFailed = 1;
+                for (ChunkRow c : batch) {
+                    failedDocuments.add(c.documentId());
+                }
+                changes = ruleChanges(batch);
+                log.warn("index batch failed course={} {} batch={}/{} files={} reason={}",
+                        courseId, context(indexRunId), batchIndex, batchCount,
+                        summarize(plan), abbreviate(e.toString()));
+            }
+        } else {
+            changes = ruleChanges(batch);
+            log.info("index batch done course={} {} batch={}/{} chunks={} mode=rule files={}",
+                    courseId, context(indexRunId), batchIndex, batchCount, batch.size(),
+                    summarize(plan));
+        }
+        Delta delta = new Delta(changes.size(), deltaFailed, batchPromptTokens,
+                batchCompletionTokens, failedDocuments);
+        return new BatchOutcome(batchIndex, changes, delta, batchPromptTokens,
+                batchCompletionTokens, deltaFailed);
+    }
+
+    private static BatchOutcome takeCompleted(
+            java.util.concurrent.CompletionService<BatchOutcome> ecs) {
+        try {
+            return ecs.take().get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("索引并行批处理被中断", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException("索引并行批处理异常", cause);
+        }
+    }
+
+    private static FilePlan combinedActiveFiles(Map<Integer, List<ChunkRow>> activeBatches,
+                                                Map<String, String> pathByDocument) {
+        Set<String> files = new java.util.LinkedHashSet<>();
+        for (List<ChunkRow> batch : activeBatches.values()) {
+            for (ChunkRow chunk : batch) {
+                String path = pathByDocument.get(chunk.documentId());
+                if (path != null && !path.isBlank()) {
+                    files.add(path);
+                }
+            }
+        }
+        List<String> preview = files.stream().limit(3).toList();
+        return new FilePlan(List.copyOf(preview), Math.max(0, files.size() - preview.size()));
     }
 
     private static FilePlan currentFiles(List<ChunkRow> batch, Map<String, String> pathByDocument) {

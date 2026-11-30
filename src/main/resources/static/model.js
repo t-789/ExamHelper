@@ -179,9 +179,6 @@ export function validateRegisterForm(values = {}) {
   else if (confirmPassword !== String(values.password ?? '')) {
     errors.confirmPassword = '两次输入的密码不一致';
   }
-  const inviteCode = String(values.inviteCode ?? '').trim();
-  if (!inviteCode) errors.inviteCode = '请输入邀请码';
-  else if (inviteCode.length !== 8) errors.inviteCode = '邀请码应为 8 位';
   return errors;
 }
 
@@ -189,8 +186,7 @@ export function toRegisterPayload(values = {}) {
   return {
     username: String(values.username ?? '').trim(),
     password: String(values.password ?? ''),
-    displayName: String(values.displayName ?? '').trim(),
-    inviteCode: String(values.inviteCode ?? '').trim().toUpperCase()
+    displayName: String(values.displayName ?? '').trim()
   };
 }
 

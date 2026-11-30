@@ -1,4 +1,4 @@
-import { deepEqual, equal } from './assert.js';
+import { assert, deepEqual, equal } from './assert.js';
 import { clearPasswordOnly, firstErrorField } from '../components/errors.js';
 import {
   hasErrors,
@@ -7,30 +7,31 @@ import {
   validateLoginForm,
   validateRegisterForm
 } from '../model.js';
+import { createStore } from '../store.js';
+import { renderAuthView } from '../views/auth/form.js';
+import { textOf } from './fake-dom.js';
 
 const VALID = {
   username: 'alice_01',
   displayName: 'Alice',
   password: 'abc12345',
-  confirmPassword: 'abc12345',
-  inviteCode: 'ABCD1234'
+  confirmPassword: 'abc12345'
 };
 
 export default {
   name: 'auth',
   tests: [
-    ['注册五项必填且一次性给出全部字段错误', () => {
+    ['注册四项必填且免邀请码，一次性给出全部字段错误', () => {
       const errors = validateRegisterForm({});
       deepEqual(Object.keys(errors).sort(), [
         'confirmPassword',
         'displayName',
-        'inviteCode',
         'password',
         'username'
       ]);
       equal(hasErrors(errors), true);
     }],
-    ['合法注册资料无错误', () => {
+    ['合法注册资料无错误（无需邀请码）', () => {
       deepEqual(validateRegisterForm(VALID), {});
     }],
     ['确认密码为空或不一致时阻止提交', () => {
@@ -51,10 +52,6 @@ export default {
     ['密码不能与用户名相同', () => {
       equal(validateRegisterForm({ ...VALID, username: 'alice_01', password: 'alice_01' }).password, '密码不能与用户名相同');
     }],
-    ['邀请码必须为 8 位', () => {
-      equal(validateRegisterForm({ ...VALID, inviteCode: 'ABC123' }).inviteCode, '邀请码应为 8 位');
-      equal(validateRegisterForm({ ...VALID, inviteCode: 'ABCD1234' }).inviteCode, undefined);
-    }],
     ['显示名称必填且限制长度', () => {
       equal(validateRegisterForm({ ...VALID, displayName: '   ' }).displayName, '请输入显示名称');
       equal(validateRegisterForm({ ...VALID, displayName: 'x'.repeat(33) }).displayName, '显示名称不能超过 32 个字符');
@@ -72,28 +69,33 @@ export default {
       equal(cleared.confirmPassword, '');
       equal(cleared.username, VALID.username);
       equal(cleared.displayName, VALID.displayName);
-      equal(cleared.inviteCode, VALID.inviteCode);
     }],
-    ['确认密码不提交、不进入草稿', () => {
-      const payload = toRegisterPayload(VALID);
+    ['确认密码与邀请码不提交、确认密码不进入草稿', () => {
+      const payload = toRegisterPayload({ ...VALID, inviteCode: 'ABCD1234' });
       deepEqual(payload, {
         username: 'alice_01',
         password: 'abc12345',
-        displayName: 'Alice',
-        inviteCode: 'ABCD1234'
+        displayName: 'Alice'
       });
       equal('confirmPassword' in payload, false);
+      equal('inviteCode' in payload, false);
       equal(shouldKeepAuthDraft('confirmPassword'), false);
       equal(shouldKeepAuthDraft('password'), true);
       equal(shouldKeepAuthDraft('username'), true);
     }],
+    ['注册表单不再渲染邀请码输入框且提示开放注册', () => {
+      const host = document.createElement('div');
+      renderAuthView({ host, api: {}, store: createStore(), navigate: () => {} }, 'register');
+      equal(host.querySelector('input[name="inviteCode"]'), null);
+      assert(textOf(host).includes('账号享有每日免费额度'));
+    }],
     ['按字段顺序定位第一个错误用于聚焦', () => {
       const errors = validateRegisterForm({ ...VALID, displayName: '' });
-      equal(firstErrorField(errors, ['username', 'displayName', 'password', 'confirmPassword', 'inviteCode']), 'displayName');
+      equal(firstErrorField(errors, ['username', 'displayName', 'password', 'confirmPassword']), 'displayName');
       const passwordErrors = validateRegisterForm({ ...VALID, password: 'short', confirmPassword: 'short' });
-      equal(firstErrorField(passwordErrors, ['username', 'displayName', 'password', 'confirmPassword', 'inviteCode']), 'password');
+      equal(firstErrorField(passwordErrors, ['username', 'displayName', 'password', 'confirmPassword']), 'password');
       const confirmErrors = validateRegisterForm({ ...VALID, confirmPassword: 'other123' });
-      equal(firstErrorField(confirmErrors, ['username', 'displayName', 'password', 'confirmPassword', 'inviteCode']), 'confirmPassword');
+      equal(firstErrorField(confirmErrors, ['username', 'displayName', 'password', 'confirmPassword']), 'confirmPassword');
     }]
   ]
 };
