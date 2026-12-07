@@ -64,7 +64,7 @@ public class GuideAssembler {
             body.append(html);
             List<PracticeRepository.Delivered> chapterPractices = allPractices.stream()
                     .filter(item -> section.chapter().equals(item.chapterKey())).toList();
-            body.append(renderPractices(chapterPractices, citedUnits));
+            body.append(renderPractices(chapterPractices, cited, citedUnits));
             body.append("</section>\n");
             index++;
         }
@@ -196,6 +196,7 @@ public class GuideAssembler {
     }
 
     private String renderPractices(List<PracticeRepository.Delivered> practices,
+                                   Map<String, ChunkRow> cited,
                                    Map<String, com.examhelper.model.Models.QuestionUnit> citedUnits) {
         if (practices == null || practices.isEmpty()) {
             return "";
@@ -249,6 +250,7 @@ public class GuideAssembler {
                 if (chunk == null) {
                     sb.append("<span class=\"missing-src\">来源缺失</span> ");
                 } else {
+                    cited.putIfAbsent(chunk.id(), chunk);
                     if (!first) {
                         sb.append(" ");
                     }

@@ -46,7 +46,7 @@ public final class DomainEnums {
     }
 
     public enum PracticeMatchType {
-        CHAPTER_NUMBER, CHAPTER_NAME
+        CHAPTER_NUMBER, CHAPTER_NAME, TOPIC_KEYWORD
     }
 
     public enum QuestionUnitStatus {

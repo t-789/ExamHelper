@@ -205,6 +205,35 @@ export default {
       equal(calls.includes('doc-1'), true);
       equal(list[1], OK_DOC);
       assert(textOf(container).includes('最近重试：重试冲突'), '应刷新目标文档的重试错误');
+    }],
+    ['超过 5 份资料默认折叠，点击展开或筛选按钮后展开', () => {
+      const many = Array.from({ length: 7 }, (_, i) => ({
+        id: `doc-${i}`,
+        courseId: 'c1',
+        relPath: `第${i + 1}章/课件.pdf`,
+        status: i === 6 ? 'ERROR' : 'OK',
+        retryable: false
+      }));
+      const container = document.createElement('div');
+      renderDocumentsWithFilters(container, many);
+      const toggle = findButton(container, '展开清单');
+      assert(toggle, '超过 5 份应默认折叠并显示展开清单按钮');
+      equal(toggle.getAttribute('aria-expanded'), 'false');
+      assert(!textOf(container).includes('第1章/课件.pdf'), '折叠态不渲染具体文件列表');
+
+      toggle.click();
+      const collapseBtn = findButton(container, '收起清单');
+      assert(collapseBtn, '展开后按钮文案应切换为收起清单');
+      equal(collapseBtn.getAttribute('aria-expanded'), 'true');
+      assert(textOf(container).includes('第1章/课件.pdf'), '展开后应展示文件列表');
+
+      collapseBtn.click();
+      assert(!textOf(container).includes('第1章/课件.pdf'), '再次点击应重新折叠');
+
+      const errorFilter = findButton(container, '失败');
+      assert(errorFilter, '应存在失败筛选按钮');
+      errorFilter.click();
+      assert(textOf(container).includes('第7章/课件.pdf'), '折叠状态下点击筛选按钮应自动展开对应列表');
     }]
   ]
 };

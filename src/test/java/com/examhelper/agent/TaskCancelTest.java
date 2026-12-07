@@ -148,19 +148,31 @@ class TaskCancelTest {
     }
 
     @Test
-    void interruptedAndPendingAreNotRunning() throws Exception {
+    void interruptedIsNotRunningAndPendingStopsImmediately() throws Exception {
         String cookie = ownerCookie("cancel04");
         String courseId = createCourse(cookie, "非运行课程");
         String interrupted = seedTask(courseId, "INTERRUPTED", null, null);
         String pending = seedTask(courseId, "PENDING", null, null);
 
-        for (String taskId : new String[]{interrupted, pending}) {
-            JsonNode resp = cancel(cookie, taskId);
-            assertFalse(resp.path("cancelAccepted").asBoolean());
-            assertEquals("NOT_RUNNING", resp.path("controlResult").asText());
-            assertTrue(resp.path("message").asText().contains("未在运行"));
-            assertNull(db.taskControlState(taskId).pendingStopReason());
-        }
+        JsonNode interruptedResp = cancel(cookie, interrupted);
+        assertFalse(interruptedResp.path("cancelAccepted").asBoolean());
+        assertEquals("NOT_RUNNING", interruptedResp.path("controlResult").asText());
+        assertTrue(interruptedResp.path("message").asText().contains("未在运行"));
+        assertNull(db.taskControlState(interrupted).pendingStopReason());
+
+        JsonNode pendingResp = cancel(cookie, pending);
+        assertTrue(pendingResp.path("cancelAccepted").asBoolean());
+        assertEquals("ACCEPTED", pendingResp.path("controlResult").asText());
+        assertEquals("PARTIAL", pendingResp.path("status").asText());
+        assertEquals("USER_STOPPED", pendingResp.path("stopReason").asText());
+        assertEquals("排队中的任务已取消", pendingResp.path("message").asText());
+        TaskRow stopped = db.getTask(pending);
+        assertEquals("PARTIAL", stopped.status());
+        assertEquals("USER_STOPPED", stopped.stopReason());
+
+        JsonNode second = cancel(cookie, pending);
+        assertFalse(second.path("cancelAccepted").asBoolean());
+        assertEquals("ALREADY_PARTIAL", second.path("controlResult").asText());
     }
 
     @Test

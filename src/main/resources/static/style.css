@@ -423,6 +423,8 @@ button.wide { width: 100%; }
 .course-form button { height: 40px; }
 
 .doc-list { display: grid; gap: 8px; }
+.doc-head-actions { justify-content: flex-end; }
+.doc-list-host { margin-top: 10px; }
 
 .doc-item {
   display: flex;

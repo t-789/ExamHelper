@@ -186,6 +186,60 @@ class GenerateParallelTest {
         }
     }
 
+    @Test
+    void queuedPendingTaskCancelsImmediatelyAndNeverInvokesLlm() throws Exception {
+        String okSection = """
+                <<<CONTENT>>>
+                ## 第一章 概率基础
+                ### [必会] 条件概率
+                - 定义：\\(P(A|B)=\\frac{P(AB)}{P(B)}\\) [S1]。
+                <<<MEMORY>>>
+                条件概率定义。
+                <<<CITATIONS>>>
+                ["S1"]
+                <<<PRACTICES>>>
+                []
+                """;
+        try (Fixture f = new Fixture(1, false, 0)) {
+            f.addChapter("1", "第一章 概率基础", "条件概率");
+            String nowTs = String.valueOf(System.currentTimeMillis());
+            f.db.createIndexJob("idx-q", "c", null, 1, 1, 1, 1, 0, "llm", 1L);
+            f.db.updateSql("UPDATE index_job SET status='DONE',phase='DONE',map_complete=1,"
+                    + "map_version=1,finished_at=? WHERE job_id='idx-q'", Long.parseLong(nowTs));
+
+            // 第一个任务占用单线程执行器 800ms，第二个任务处于 PENDING 排队状态
+            f.stub.contentSequence(okSection, okSection).delaySequence(800, 0);
+            String firstId = f.service.createTask("c", "任务一").id();
+            long waitStart = System.currentTimeMillis();
+            while (!"RUNNING".equals(f.db.getTask(firstId).status())
+                    && System.currentTimeMillis() - waitStart < 5000) {
+                Thread.sleep(15);
+            }
+            assertEquals("RUNNING", f.db.getTask(firstId).status());
+
+            String queuedId = f.service.createTask("c", "任务二").id();
+            assertEquals("PENDING", f.db.getTask(queuedId).status());
+            assertTrue(f.service.isExecuting(queuedId));
+
+            StopReasonArbiter arbiter = new StopReasonArbiter(f.db);
+            assertEquals(com.examhelper.model.DomainEnums.ControlResult.ACCEPTED,
+                    arbiter.requestTaskStop(queuedId, com.examhelper.model.DomainEnums.StopReason.USER_STOPPED));
+            f.service.cancelQueued(queuedId);
+
+            TaskRow canceled = f.db.getTask(queuedId);
+            assertEquals("PARTIAL", canceled.status());
+            assertEquals("USER_STOPPED", canceled.stopReason());
+            assertFalse(f.service.isExecuting(queuedId), "排队取消后应立即释放执行标记");
+
+            TaskRow firstDone = f.await(firstId);
+            assertEquals("DONE", firstDone.status(), firstDone.error());
+            Thread.sleep(150);
+            assertEquals("PARTIAL", f.db.getTask(queuedId).status(), "第一个任务完成后排队任务不得启动");
+            assertEquals(1, f.stub.calls(), "排队已取消任务不得调用模型");
+            assertTrue(f.db.listSections(queuedId).isEmpty());
+        }
+    }
+
     private final class Fixture implements AutoCloseable {
         final StubLlmServer stub = new StubLlmServer(8);
         final ExecutorService executor = Executors.newSingleThreadExecutor();

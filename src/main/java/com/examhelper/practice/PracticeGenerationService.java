@@ -1,5 +1,7 @@
 package com.examhelper.practice;
 
+import com.examhelper.agent.KnowledgeMap;
+import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.PracticeRequirement;
 import com.examhelper.model.Models.QuestionUnit;
@@ -38,6 +40,16 @@ public class PracticeGenerationService {
         if (requirement == null || requirement.mode() == com.examhelper.model.DomainEnums.PracticeMode.NONE) {
             return new Pack("EMPTY", 0, List.of(), List.of(), Map.of());
         }
+        List<String> keywords = buildCourseChapterKeywords(courseId).getOrDefault(chapter, List.of());
+        return pack(courseId, chapter, requirement, taskId, extraExcludedFamilies, keywords);
+    }
+
+    public Pack pack(String courseId, String chapter, PracticeRequirement requirement,
+                     String taskId, Set<String> extraExcludedFamilies,
+                     List<String> chapterKeywords) {
+        if (requirement == null || requirement.mode() == com.examhelper.model.DomainEnums.PracticeMode.NONE) {
+            return new Pack("EMPTY", 0, List.of(), List.of(), Map.of());
+        }
         long started = System.currentTimeMillis();
         long revision = currentRevision(courseId);
         List<QuestionUnit> units = repository.listUnits(courseId, revision);
@@ -48,7 +60,7 @@ public class PracticeGenerationService {
             used.addAll(extraExcludedFamilies);
         }
         List<PracticeCandidateRetriever.Candidate> candidates =
-                retriever.retrieve(chapter, units, documents, used);
+                retriever.retrieve(chapter, chapterKeywords, units, documents, used);
         int desired = desired(requirement);
         List<PracticeCandidateRetriever.Candidate> fresh = candidates.stream()
                 .filter(candidate -> !candidate.usedInTask()).limit(desired).toList();
@@ -75,6 +87,53 @@ public class PracticeGenerationService {
     public long currentRevision(String courseId) {
         return db.countSql("SELECT COALESCE(current_revision,0) FROM course_index_state "
                 + "WHERE course_id=?", courseId);
+    }
+
+    public int availableBankQuestionCount(String courseId) {
+        return repository.countActiveFamilies(courseId, currentRevision(courseId));
+    }
+
+    public Map<String, List<String>> buildCourseChapterKeywords(String courseId) {
+        if (db == null || courseId == null || courseId.isBlank()) {
+            return Map.of();
+        }
+        List<KnowledgeMap.Chapter> chapters = KnowledgeMap.buildReview(
+                db.listDocuments(courseId), db.listChunks(courseId));
+        return buildChapterKeywords(chapters, db.chunkKnowledgePointsByCourse(courseId));
+    }
+
+    public static Map<String, List<String>> buildChapterKeywords(
+            List<KnowledgeMap.Chapter> chapters, Map<String, List<String>> kpByChunk) {
+        if (chapters == null || chapters.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Set<String>> rawByChapter = new LinkedHashMap<>();
+        Map<String, Set<String>> titleByChapter = new LinkedHashMap<>();
+        for (KnowledgeMap.Chapter chapter : chapters) {
+            if (chapter == null || chapter.name() == null || chapter.name().isBlank()) {
+                continue;
+            }
+            List<String> kps = new ArrayList<>();
+            List<String> fallback = new ArrayList<>();
+            for (ChunkRow chunk : chapter.chunks()) {
+                if (kpByChunk != null) {
+                    List<String> chunkKps = kpByChunk.get(chunk.id());
+                    if (chunkKps != null) {
+                        kps.addAll(chunkKps);
+                    }
+                }
+                if (chunk.headingPath() != null && !chunk.headingPath().isBlank()) {
+                    fallback.add(chunk.headingPath());
+                }
+                if (chunk.summary() != null && !chunk.summary().isBlank()) {
+                    fallback.add(chunk.summary());
+                }
+            }
+            titleByChapter.put(chapter.name(), ChapterNameMatcher.extractTitleTerms(chapter.name()));
+            rawByChapter.put(chapter.name(),
+                    ChapterNameMatcher.extractTopicTerms(chapter.name(), kps, fallback));
+        }
+        return ChapterNameMatcher.filterByChapterFrequency(rawByChapter, titleByChapter);
     }
 
     private static int desired(PracticeRequirement requirement) {

@@ -1,6 +1,6 @@
 import { assert, equal } from './assert.js';
 import { createStore } from '../store.js';
-import { renderGenerate } from '../views/course/generate.js';
+import { computePracticeLimit, renderGenerate } from '../views/course/generate.js';
 import { textOf } from './fake-dom.js';
 
 async function flush(times = 40) {
@@ -58,7 +58,7 @@ function setup(overrides = {}) {
     api,
     store: createStore(),
     navigate: () => {}
-  }, { id: 'c1' }, {
+  }, { id: 'c1', type: overrides.courseType || 'HARD' }, {
     indexState: { status: 'DONE' },
     chapters: [
       { name: '第一章', documents: 2 },
@@ -137,6 +137,52 @@ export default {
       await flush();
       equal(taskCalls(calls).length, 0, '冲突未修正前不得创建任务');
       assert(textOf(container).includes('请先修正计划'), '应显示冲突提示');
+    }],
+    ['无题库与有题库时按规则限制最大题量与建议提示', async () => {
+      const selfLimit = computePracticeLimit('HARD', 2, 0);
+      equal(selfLimit.max, 5);
+      equal(selfLimit.suggested, 4);
+      equal(selfLimit.selfMode, true);
+
+      const selfLimitMany = computePracticeLimit('HARD', 4, 0);
+      equal(selfLimitMany.max, 5);
+      equal(selfLimitMany.suggested, 5);
+
+      const bankLimitSmall = computePracticeLimit('HARD', 3, 8);
+      equal(bankLimitSmall.max, 8);
+      equal(bankLimitSmall.suggested, 6);
+      equal(bankLimitSmall.selfMode, false);
+
+      const bankLimitLarge = computePracticeLimit('HARD', 5, 35);
+      equal(bankLimitLarge.max, 20);
+      equal(bankLimitLarge.suggested, 10);
+
+      const lookupLimit = computePracticeLimit('LOOKUP', 3, 12);
+      equal(lookupLimit.max, 0);
+
+      // 无题库上限 5：输入 100 应立即阻断并不发送预览/创建请求
+      const { calls, container } = setup({ options: { stats: { questionUnits: 0 } } });
+      await sleep(450);
+      const before = calls.length;
+      const numeric = practiceInput(container);
+      numeric.value = '100';
+      numeric.dispatchEvent({ type: 'input', currentTarget: numeric, target: numeric });
+      await sleep(450);
+      equal(calls.length, before, '超限时应拦截在前端，不发送无效 preview');
+      assert(textOf(container).includes('最多可生成 5 道'), '应提示当前自编上限');
+      findButton(container, '生成复习指南').click();
+      await flush();
+      equal(taskCalls(calls).length, 0, '超限时不得提交任务');
+    }],
+    ['LOOKUP 课程禁用题量输入并保持为 0', () => {
+      const { container } = setup({
+        courseType: 'LOOKUP',
+        options: { stats: { questionUnits: 10 } }
+      });
+      const numeric = practiceInput(container);
+      equal(numeric.disabled, true);
+      equal(numeric.value, '0');
+      assert(textOf(container).includes('不配练习题'));
     }]
   ]
 };

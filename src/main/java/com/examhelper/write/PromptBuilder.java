@@ -41,11 +41,12 @@ public class PromptBuilder {
                - 不要输出 `<script>` 或外部链接。
             3. <<<MEMORY>>> 段：不超过 150 字的本章纯文本摘要（公式同样直接写单反斜杠）。
             4. <<<CITATIONS>>> 段：只输出一个 JSON 字符串数组，例如 `["S1","S2"]`。
-            5. <<<PRACTICES>>> 段：只输出一个 JSON 数组；N=0 时输出 `[]`。每道题字段：
+            5. <<<PRACTICES>>> 段：只输出一个 JSON 数组；N=0 时输出 `[]`。N>0 时严禁输出 `[]`，题库候选不足时必须依据本章 [S] 材料自编补齐至恰好 N 道。每道题字段：
                stem、answer、analysis、sourceKind(BANK/SELF)、bankCategory(EXAM/HOMEWORK/null)、
                processing(ORIGINAL/ADAPTED/null)、answerOrigin(SOURCE/MODEL_DERIVED)、
                pSlots、sSlots、identityText。SELF 不得带 bankCategory/P 槽位；
                BANK 只能使用输入中的 P1..Pn，严禁把 S 或自编题声明为题库来源；HOMEWORK 不得标成 EXAM。
+               注意：<<<PRACTICES>>> 段是标准 JSON 数组，字符串中的 LaTeX 反斜杠必须双写（例如 "\\(\\frac{1}{2}\\)"），不要直接写单反斜杠。
 
             合法完整示例：
             <<<CONTENT>>>
@@ -188,9 +189,29 @@ public class PromptBuilder {
             }
         }
         if (effectivePractice > 0) {
-            suffix.append("\n必须交付 ").append(effectivePractice)
-                    .append(" 道练习题；优先使用未重复 P，不足时依据本章 S 编写非重复自编题。")
-                    .append("不得使用 S 冒充题库来源。\n");
+            int bankCount = practices == null ? 0 : practices.size();
+            if (bankCount == 0) {
+                suffix.append("\n【配题强制要求】本章未检索到匹配题库原题（无 P 槽位），")
+                        .append("必须依据本章 [S1]..[Sn] 材料自编恰好 ")
+                        .append(effectivePractice)
+                        .append(" 道练习题（sourceKind=\"SELF\"、bankCategory=null、processing=null、")
+                        .append("answerOrigin=\"MODEL_DERIVED\"、pSlots=[]、sSlots=[\"S...\"]），")
+                        .append("严禁输出 []。\n");
+            } else if (bankCount < effectivePractice) {
+                suffix.append("\n【配题强制要求】本章共需交付恰好 ").append(effectivePractice)
+                        .append(" 道练习题；当前仅检索到 ").append(bankCount)
+                        .append(" 道题库候选（P1..P").append(bankCount).append("），还差 ")
+                        .append(effectivePractice - bankCount)
+                        .append(" 道。请优先采用可用的 P 题库题（sourceKind=\"BANK\"），")
+                        .append("其余不足部分必须依据本章 [S1]..[Sn] 自编非重复 SELF 题补齐至恰好 ")
+                        .append(effectivePractice).append(" 道（不得用 S 冒充题库来源）。\n");
+            } else {
+                suffix.append("\n【配题强制要求】本章必须交付恰好 ").append(effectivePractice)
+                        .append(" 道练习题；优先从 P1..P").append(bankCount)
+                        .append(" 中选取最契合本章且题干完整的题目（sourceKind=\"BANK\"），")
+                        .append("若个别 P 残缺或偏离本章则依据本章 [S1]..[Sn] 自编非重复 SELF 题补齐至恰好 ")
+                        .append(effectivePractice).append(" 道（不得用 S 冒充题库来源）。\n");
+            }
         } else {
             suffix.append("\npractices 必须输出 []。\n");
         }

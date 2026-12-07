@@ -2,6 +2,7 @@ import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { DOCUMENT_STATUS, formatNumber } from '../../model.js';
 
 const STATUS_ORDER = ['OK', 'LOW_TEXT', 'SKIPPED', 'ERROR', 'PROCESSING'];
+export const AUTO_COLLAPSE_THRESHOLD = 5;
 const ROLE_LABELS = {
   LECTURE: '教学资料',
   EXAM: '真题试卷',
@@ -179,6 +180,17 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
   const listHost = h('div', { className: 'doc-list-host' });
   const filters = h('div', { className: 'filters', role: 'group', 'aria-label': '资料状态筛选' });
   const summary = h('span', { className: 'muted small' });
+  let expanded = options.defaultExpanded !== undefined
+    ? Boolean(options.defaultExpanded)
+    : list.length <= AUTO_COLLAPSE_THRESHOLD;
+  const toggleButton = h('button', {
+    type: 'button',
+    className: 'small',
+    onclick: () => {
+      expanded = !expanded;
+      draw();
+    }
+  });
   let active = 'ALL';
 
   function drawSummary() {
@@ -196,15 +208,27 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
 
   function draw() {
     const current = groups();
-    const filtered = active === 'ALL' ? list : list.filter(document => document.status === active);
-    renderDocuments(listHost, filtered, {
-      emptyText: '该分类下没有文件。',
-      rowOptions: {
-        onRetry: retryDocument,
-        isRetrying: document => retrying.has(document.id),
-        retrying: undefined
-      }
-    });
+    const hasDocs = list.length > 0;
+    toggleButton.hidden = !hasDocs;
+    if (hasDocs) {
+      toggleButton.textContent = expanded ? '收起清单' : `展开清单（${formatNumber(list.length)}）`;
+      toggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+    if (!expanded && hasDocs) {
+      listHost.hidden = true;
+      replaceChildren(listHost, []);
+    } else {
+      listHost.hidden = false;
+      const filtered = active === 'ALL' ? list : list.filter(document => document.status === active);
+      renderDocuments(listHost, filtered, {
+        emptyText: '该分类下没有文件。',
+        rowOptions: {
+          onRetry: retryDocument,
+          isRetrying: document => retrying.has(document.id),
+          retrying: undefined
+        }
+      });
+    }
     Array.from(filters.children).forEach(button => {
       const count = button.dataset.status === 'ALL' ? list.length : (current[button.dataset.status] || []).length;
       button.textContent = `${filterOptions.find(item => item.key === button.dataset.status).label} ${count}`;
@@ -289,6 +313,7 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
       text: option.label,
       onclick: () => {
         active = option.key;
+        expanded = true;
         draw();
       }
     });
@@ -298,7 +323,7 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
       h('h2', { text: '资料清单' }),
-      summary
+      h('div', { className: 'row doc-head-actions' }, [summary, toggleButton])
     ]),
     filters,
     listHost

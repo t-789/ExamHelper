@@ -1,6 +1,7 @@
 import { deepEqual, equal } from './assert.js';
 import { preparePrintableGuideHtml } from '../views/guide/download.js';
-import { applyTopicFilter, countVisibleTopics, topicMatches } from '../views/guide/navigation.js';
+import { applyTopicFilter, collectGuideModel, countVisibleTopics, topicMatches } from '../views/guide/navigation.js';
+import { collectRenderableMathText, syncMathJaxStyles, typesetGuide } from '../views/guide/index.js';
 import {
   applySelfTestMode,
   decorateGuideTopics,
@@ -140,6 +141,71 @@ export default {
       const prepared = preparePrintableGuideHtml(html, '大学物理-1234abcd.html');
       equal(prepared.includes('<title>大学物理-1234abcd</title>'), true);
       equal(prepared.includes('<details class="practice-solution" open>'), true);
+    }],
+    ['目录模型自动过滤 sources 与 notes，避免左侧导航重复', () => {
+      const links = [
+        { getAttribute: () => '#sec-0', textContent: '第一章' },
+        { getAttribute: () => '#sources', textContent: '出处索引' },
+        { getAttribute: () => '#notes', textContent: '资料说明' }
+      ];
+      const fakeDoc = {
+        querySelector(sel) {
+          if (sel === '#sources') return {};
+          return null;
+        },
+        querySelectorAll(sel) {
+          return sel === 'nav.toc ol a' ? links : [];
+        }
+      };
+      const model = collectGuideModel(fakeDoc);
+      deepEqual(model.toc, [{ id: 'sec-0', label: '第一章' }]);
+      equal(model.hasSources, true);
+    }],
+    ['typesetGuide 忽略 pre 中的伪安全字符、传入 main 元素并同步 SVG 样式到 Shadow DOM', async () => {
+      const main = makeRichElement('main');
+      const topic = makeRichElement('article', { class: 'topic' });
+      const formula = makeRichElement('p');
+      formula.textContent = '动能 \\(E_k = \\frac{1}{2}mv^2\\)';
+      topic.appendChild(formula);
+      const sources = makeRichElement('section', { id: 'sources' });
+      const pre = makeRichElement('pre');
+      pre.textContent = '课件原始抽取文本包含 \\url{http://example.com}';
+      sources.appendChild(pre);
+      main.appendChild(topic);
+      main.appendChild(sources);
+
+      equal(collectRenderableMathText(main).includes('\\url'), false);
+      equal(collectRenderableMathText(main).includes('\\frac{1}{2}'), true);
+
+      const shadow = makeRichElement('div');
+      shadow.appendChild(main);
+      shadow.querySelector = sel => (sel === 'main' ? main : null);
+
+      const styleNode = makeRichElement('style', { id: 'MJX-SVG-styles' });
+      styleNode.textContent = 'mjx-container svg { display: inline-block; }';
+      styleNode.cloneNode = () => {
+        const clone = makeRichElement('style', { id: 'MJX-SVG-styles' });
+        clone.textContent = styleNode.textContent;
+        return clone;
+      };
+      const fakeDoc = {
+        getElementById: id => (id === 'MJX-SVG-styles' ? styleNode : null)
+      };
+
+      const targets = [];
+      const ok = await typesetGuide(shadow, {
+        document: fakeDoc,
+        ensureMathJax: async () => ({
+          typesetPromise: async els => { targets.push(...els); }
+        })
+      });
+      equal(ok, true);
+      equal(targets.length, 1);
+      equal(targets[0], main);
+      const synced = shadow.children.find(node => node.getAttribute('id') === 'MJX-SVG-styles');
+      equal(Boolean(synced), true);
+      equal(synced.textContent.includes('mjx-container svg'), true);
+      equal(syncMathJaxStyles(shadow, null, fakeDoc), true);
     }]
   ]
 };

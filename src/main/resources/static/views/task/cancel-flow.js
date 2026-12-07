@@ -35,6 +35,7 @@ export function restoreTaskCancelState(detail, now = Date.now()) {
 /** 把停止接口的 controlResult 映射为前端提示，避免把 ALREADY_DONE 误报为已受理。 */
 export function cancelResponseNotice(response) {
   const control = String(response && response.controlResult || '').toUpperCase();
+  const status = String(response && response.status || '').toUpperCase();
   if (control === 'ALREADY_DONE') return { kind: 'done', message: '任务已完成，无需取消' };
   if (control === 'ALREADY_PARTIAL') return { kind: 'partial', message: '任务已部分完成，无需重复取消' };
   if (control === 'NOT_RUNNING') {
@@ -42,6 +43,9 @@ export function cancelResponseNotice(response) {
   }
   if (control === 'ALREADY_REQUESTED') {
     return { kind: 'requested', message: '停止请求已受理，等待当前章节完成' };
+  }
+  if (control === 'ACCEPTED' && status === 'PARTIAL') {
+    return { kind: 'partial', message: (response && response.message) || '排队中的任务已取消' };
   }
   return { kind: 'accepted', message: '已受理，将在当前章节完成后停止' };
 }

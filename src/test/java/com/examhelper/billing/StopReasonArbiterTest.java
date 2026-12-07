@@ -214,6 +214,27 @@ class StopReasonArbiterTest {
         assertNull(db.taskControlState("task-failed").pendingStopReason());
     }
 
+    @Test
+    void pendingTaskStopsImmediatelyWithoutWaitingForWorker() {
+        Db db = openDb();
+        seedTask(db, "task-pending", "PENDING");
+        StopReasonArbiter arbiter = new StopReasonArbiter(db);
+
+        assertEquals(ControlResult.ACCEPTED,
+                arbiter.requestTaskStop("task-pending", StopReason.USER_STOPPED));
+        TaskRow stopped = db.getTask("task-pending");
+        assertEquals("PARTIAL", stopped.status());
+        assertEquals("USER_STOPPED", stopped.stopReason());
+        assertNull(stopped.error());
+        assertTrue(stopped.finishedAt() > 0);
+        assertTrue(db.taskControlState("task-pending").cancelRequested());
+        assertTrue(db.listTaskEvents("task-pending").stream()
+                .anyMatch(e -> "CANCEL".equals(e.phase()) && "USER_STOPPED".equals(e.message())));
+        assertFalse(db.startPendingTask("task-pending"), "已取消的排队任务不得再切回 RUNNING");
+        assertEquals(ControlResult.ALREADY_PARTIAL,
+                arbiter.requestTaskStop("task-pending", StopReason.USER_STOPPED));
+    }
+
     private Db openDb() {
         ExamHelperProperties props = new ExamHelperProperties(dir.toString(), "", null, null,
                 null, null, null, null, null, null, null, null);

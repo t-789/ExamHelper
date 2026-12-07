@@ -8,11 +8,14 @@ import com.examhelper.llm.LlmClient;
 import com.examhelper.llm.ModelOutputException;
 
 import com.examhelper.model.DomainEnums.PracticeMode;
+import com.examhelper.model.DomainEnums.PracticeProcessing;
+import com.examhelper.model.DomainEnums.PracticeSourceKind;
 import com.examhelper.model.DomainEnums.StopReason;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
 import com.examhelper.model.Models.PracticeRequirement;
+import com.examhelper.model.Models.QuestionUnit;
 import com.examhelper.model.Models.ReviewFindingRow;
 import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
@@ -22,6 +25,7 @@ import com.examhelper.plan.PlanControls;
 import com.examhelper.plan.PlanSpec;
 
 import com.examhelper.plan.ScopeParser;
+import com.examhelper.practice.ChapterNameMatcher;
 import com.examhelper.practice.CrossChapterReuseService;
 import com.examhelper.practice.PracticeGenerationService;
 import com.examhelper.practice.PracticeRepository;
@@ -110,6 +114,8 @@ public class GenerateService {
     private final PracticeReviewRules practiceReviewRules = new PracticeReviewRules();
     private final java.util.concurrent.ExecutorService executor;
     private final Set<String> executingTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, java.util.concurrent.Future<?>> submittedTasks =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Set<Integer>> runningChapters =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -188,18 +194,47 @@ public class GenerateService {
                 null, spec.depth(), spec.needPractice(), Json.write(spec), 0, null);
         db.insertTask(task);
         db.setTaskPlan(task.id(), planJson(draft.plan(), List.of(), spec));
-        executingTasks.add(task.id());
         try {
-            executor.submit(() -> {
-                try { run(task.id()); }
-                finally { executingTasks.remove(task.id()); }
-            });
+            submitExecution(task.id());
         } catch (java.util.concurrent.RejectedExecutionException e) {
-            executingTasks.remove(task.id());
             db.setTaskStatus(task.id(), "FAILED", "生成队列暂不可用，请稍后重试");
             throw new ApiException(503, "GENERATION_QUEUE_UNAVAILABLE", "生成队列暂不可用，请稍后重试");
         }
         return task;
+    }
+
+    private void submitExecution(String taskId) {
+        executingTasks.add(taskId);
+        java.util.concurrent.FutureTask<Void> future = new java.util.concurrent.FutureTask<>(() -> {
+            try {
+                run(taskId);
+            } finally {
+                executingTasks.remove(taskId);
+            }
+            return null;
+        });
+        submittedTasks.put(taskId, future);
+        try {
+            executor.execute(() -> {
+                try {
+                    future.run();
+                } finally {
+                    submittedTasks.remove(taskId, future);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            submittedTasks.remove(taskId, future);
+            executingTasks.remove(taskId);
+            throw e;
+        }
+    }
+
+    /** 取消仍在队列中等待执行的任务，并释放 executingTasks 登记。 */
+    public void cancelQueued(String taskId) {
+        java.util.concurrent.Future<?> future = submittedTasks.remove(taskId);
+        if (future != null && future.cancel(false)) {
+            executingTasks.remove(taskId);
+        }
     }
 
     public boolean isExecuting(String taskId) {
@@ -291,14 +326,9 @@ public class GenerateService {
             if (!db.resumeTask(taskId)) {
                 throw ApiException.conflict("TASK_NOT_RETRYABLE", "任务状态已变化，请刷新后重试");
             }
-            executingTasks.add(taskId);
             try {
-                executor.submit(() -> {
-                    try { run(taskId); }
-                    finally { executingTasks.remove(taskId); }
-                });
+                submitExecution(taskId);
             } catch (java.util.concurrent.RejectedExecutionException e) {
-                executingTasks.remove(taskId);
                 db.setTaskStatus(taskId, "FAILED", "生成队列暂不可用，请稍后继续生成");
                 db.setTaskErrorCode(taskId, "GENERATION_QUEUE_UNAVAILABLE");
                 throw new ApiException(503, "GENERATION_QUEUE_UNAVAILABLE", "生成队列暂不可用");
@@ -306,6 +336,73 @@ public class GenerateService {
             db.insertTaskEvent(taskId, "RETRY", "OK", "TASK_RESUMED", 0);
             return db.getTask(taskId);
         }
+    }
+
+    public static final int MAX_PRACTICE_TOTAL = 20;
+    public static final int MAX_SELF_PRACTICE_TOTAL = 5;
+
+    public record PracticeBounds(int bankCount, int max, int suggested, boolean selfMode,
+                                 String hint) {
+    }
+
+    public int availableBankQuestionCount(String courseId) {
+        return practiceGeneration == null ? 0
+                : practiceGeneration.availableBankQuestionCount(courseId);
+    }
+
+    public static PracticeBounds practiceBounds(String courseType, int selectedChapters,
+                                                int bankCount) {
+        int safeChapters = Math.max(0, selectedChapters);
+        int safeBank = Math.max(0, bankCount);
+        if ("LOOKUP".equals(courseType)) {
+            return new PracticeBounds(safeBank, 0, 0, false,
+                    "开卷查阅课以出处索引和概念定位为主，不配练习题");
+        }
+        if (safeBank > 0) {
+            int max = Math.min(MAX_PRACTICE_TOTAL, safeBank);
+            int suggested = safeChapters > 0
+                    ? Math.min(max, Math.max(1, safeChapters * 2)) : 0;
+            String hint = safeBank > MAX_PRACTICE_TOTAL
+                    ? "已识别 " + safeBank + " 道去重题库题，单次最多生成 " + max
+                            + " 道（建议 " + suggested + " 道）"
+                    : "已识别 " + safeBank + " 道去重题库题，最多可生成 " + max
+                            + " 道（建议 " + suggested + " 道）";
+            return new PracticeBounds(safeBank, max, suggested, false, hint);
+        }
+        int max = safeChapters > 0 ? MAX_SELF_PRACTICE_TOTAL : 0;
+        int suggested = safeChapters > 0 ? Math.min(max, safeChapters * 2) : 0;
+        String hint = safeChapters > 0
+                ? "未检测到题库题目，将依据讲义自编；最多 " + max + " 道（建议 " + suggested + " 道）"
+                : "未检测到题库题目，请先选择章节";
+        return new PracticeBounds(0, max, suggested, true, hint);
+    }
+
+    private static long requestedPracticeTotal(PlanSpec spec, int selectedChapters) {
+        if (spec == null || !spec.needPractice() || spec.formulaOnly()) {
+            return 0L;
+        }
+        if (spec.practicePerChapter() > 0) {
+            try {
+                return Math.multiplyExact((long) spec.practicePerChapter(),
+                        Math.max(1, selectedChapters));
+            } catch (ArithmeticException e) {
+                return Long.MAX_VALUE;
+            }
+        }
+        long count = switch (spec.practiceMode()) {
+            case EXACT -> spec.practiceTarget() == null ? 0L : spec.practiceTarget();
+            case AT_LEAST -> spec.practiceMinimum() == null ? 0L : spec.practiceMinimum();
+            case AT_MOST -> spec.practiceMaximum() == null ? 0L : spec.practiceMaximum();
+            case NONE -> 0L;
+        };
+        if (spec.practicePerChapterScope() && count > 0) {
+            try {
+                return Math.multiplyExact(count, Math.max(1, selectedChapters));
+            } catch (ArithmeticException e) {
+                return Long.MAX_VALUE;
+            }
+        }
+        return Math.max(0L, count);
     }
 
     /** 生成页计划预览与任务创建共用同一份计划，预览不落库、不扣额度、不调用模型。 */
@@ -320,6 +417,13 @@ public class GenerateService {
         resp.put("allChapters", draft.spec().allChapters());
         resp.put("practiceTotal", draft.plan().chapters().stream()
                 .mapToInt(PlanChapter::practiceCount).sum());
+        Map<String, Object> limit = new LinkedHashMap<>();
+        limit.put("bankCount", draft.bounds().bankCount());
+        limit.put("max", draft.bounds().max());
+        limit.put("suggested", draft.bounds().suggested());
+        limit.put("selfMode", draft.bounds().selfMode());
+        limit.put("hint", draft.bounds().hint());
+        resp.put("practiceLimit", limit);
         resp.put("chapters", draft.plan().chapters().stream().map(chapter -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("chapter", chapter.chapter());
@@ -357,7 +461,8 @@ public class GenerateService {
     }
 
     private record PlanDraft(Course course, PlanSpec spec, List<Chapter> chapters, Plan plan,
-                             List<Map<String, Object>> missing, List<String> conflicts) {
+                             List<Map<String, Object>> missing, List<String> conflicts,
+                             PracticeBounds bounds) {
     }
 
     private PlanDraft buildDraft(Course course, String request, PlanControls controls) {
@@ -379,9 +484,20 @@ public class GenerateService {
             throw new ApiException(400, "LOOKUP_NO_PRACTICE",
                     "开卷查阅课不配练习题；请将题量设为 0，或改选其他课程类型");
         }
+        PracticeBounds bounds = practiceBounds(course.type(), scoped.size(),
+                availableBankQuestionCount(course.id()));
+        long requestedPractice = requestedPracticeTotal(spec, scoped.size());
+        if (requestedPractice > bounds.max()) {
+            String message = bounds.bankCount() > 0
+                    ? "题量超出上限：当前已识别 " + bounds.bankCount() + " 道题库题，本次最多可生成 "
+                            + bounds.max() + " 道（建议 " + bounds.suggested() + " 道）"
+                    : "题量超出上限：当前未检测到题库题目，依讲义自编最多可生成 "
+                            + bounds.max() + " 道（建议 " + bounds.suggested() + " 道）";
+            throw new ApiException(400, "PRACTICE_LIMIT_EXCEEDED", message);
+        }
         List<String> conflicts = planConflicts(base, controls, scoped, chapters);
         Plan plan = plan(course, scoped, request, spec);
-        return new PlanDraft(course, spec, scoped, plan, missingMaterials(docs), conflicts);
+        return new PlanDraft(course, spec, scoped, plan, missingMaterials(docs), conflicts, bounds);
     }
 
     private static List<Chapter> selectChapters(List<Chapter> chapters, PlanControls controls,
@@ -776,10 +892,9 @@ public class GenerateService {
 
     private void run(String taskId) {
         TaskRow task = db.getTask(taskId);
-        if (task == null) {
+        if (task == null || !db.startPendingTask(taskId)) {
             return;
         }
-        db.setTaskStatus(taskId, "RUNNING", null);
         try {
             Course course = db.getCourse(task.courseId());
             String ownerId = db.getCourseOwner(task.courseId());
@@ -792,11 +907,14 @@ public class GenerateService {
             List<DocumentRow> allDocs = db.listDocuments(task.courseId());
             allDocs.forEach(d -> docs.put(d.id(), d));
             List<ChunkRow> allChunks = db.listChunks(task.courseId());
+            List<Chapter> reviewChapters = KnowledgeMap.buildReview(allDocs, allChunks);
             Map<String, List<ChunkRow>> chapterAllChunks = new LinkedHashMap<>();
-            for (Chapter ch : KnowledgeMap.buildReview(allDocs, allChunks)) {
+            for (Chapter ch : reviewChapters) {
                 chapterAllChunks.put(ch.name(), ch.chunks());
             }
             Map<String, List<String>> kpByChunk = db.chunkKnowledgePointsByCourse(task.courseId());
+            Map<String, List<String>> chapterKeywords =
+                    PracticeGenerationService.buildChapterKeywords(reviewChapters, kpByChunk);
 
             List<SectionMemory> memories = new ArrayList<>();
             List<String> warnings = Collections.synchronizedList(new ArrayList<>());
@@ -843,7 +961,8 @@ public class GenerateService {
                         ? spec.requirementFor(cp.practiceCount())
                         : PracticeRequirement.none();
                 PracticeGenerationService.Pack pack = practiceGeneration.pack(task.courseId(),
-                        cp.chapter(), requirement, taskId, reservedFamilies);
+                        cp.chapter(), requirement, taskId, reservedFamilies,
+                        chapterKeywords.getOrDefault(cp.chapter(), List.of()));
                 packsByIndex.put(idx, pack);
                 for (PromptBuilder.PracticeMaterial material : pack.materials()) {
                     if (material.familyId() != null && !material.familyId().isBlank()) {
@@ -914,6 +1033,8 @@ public class GenerateService {
                                 stopReasonRef.compareAndSet(null, taskStopCandidate(taskId, ownerId));
                                 break;
                             }
+                            out = supplementPracticesIfShort(ownerId, task, cp, requirement, pack,
+                                    prompt, out);
                             if (out.inputTokens() > 0) {
                                 llmSections.incrementAndGet();
                             }
@@ -936,7 +1057,8 @@ public class GenerateService {
                                 WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(),
                                         prompt, firstFindings, warnings);
                                 if (rewrittenOut != null) {
-                                    out = rewrittenOut;
+                                    out = supplementPracticesIfShort(ownerId, task, cp, requirement,
+                                            pack, prompt, rewrittenOut);
                                     rewritten = true;
                                     List<ReviewFinding> after = new ArrayList<>(ReviewRules.check(
                                             cp.chapter(), out.html(), cp.citations(),
@@ -1048,6 +1170,8 @@ public class GenerateService {
                                                 taskStopCandidate(taskId, ownerId));
                                         return;
                                     }
+                                    out = supplementPracticesIfShort(ownerId, task, cp, requirement,
+                                            pack, prompt, out);
                                     if (out.inputTokens() > 0) {
                                         llmSections.incrementAndGet();
                                     }
@@ -1077,7 +1201,8 @@ public class GenerateService {
                                         WriterOutput rewrittenOut = rewrite(ownerId, task,
                                                 cp.chapter(), prompt, firstFindings, warnings);
                                         if (rewrittenOut != null) {
-                                            finalOut = rewrittenOut;
+                                            finalOut = supplementPracticesIfShort(ownerId, task, cp,
+                                                    requirement, pack, prompt, rewrittenOut);
                                             rewritten = true;
                                             afterFindings = new ArrayList<>(ReviewRules.check(
                                                     cp.chapter(), finalOut.html(), cp.citations(),
@@ -1580,6 +1705,191 @@ public class GenerateService {
         throw new com.examhelper.llm.LlmUnavailableException("LLM 不可用");
     }
 
+    /** 题量不足时做一次轻量定向补题调用，高命中复用原前缀缓存，避免整章重写或退化为 0 题。 */
+    private WriterOutput supplementPracticesIfShort(String ownerId, TaskRow task, PlanChapter cp,
+                                                      PracticeRequirement requirement,
+                                                      PracticeGenerationService.Pack pack,
+                                                      PromptBuilder.Prompt prompt,
+                                                      WriterOutput out) {
+        if (out == null || requirement == null || requirement.minimum() <= 0
+                || out.practices().size() >= requirement.minimum()) {
+            return out;
+        }
+        if (!llm.available() || taskStopCandidate(task.id(), ownerId) != null) {
+            return out;
+        }
+        int required = (int) Math.min(Integer.MAX_VALUE, requirement.minimum());
+        int missing = required - out.practices().size();
+        if (missing <= 0) {
+            return out;
+        }
+
+        List<WriterPractice> merged = new ArrayList<>(out.practices());
+        Set<String> seenStems = new HashSet<>();
+        Set<String> seenIdentities = new HashSet<>();
+        Set<String> usedPSlots = new HashSet<>();
+        Set<String> usedFamilies = new HashSet<>();
+        Map<String, QuestionUnit> unitsBySlot = pack == null || pack.unitsBySlot() == null
+                ? Map.of() : pack.unitsBySlot();
+
+        StringBuilder existingSummary = new StringBuilder();
+        for (WriterPractice existing : merged) {
+            String stemKey = ChapterNameMatcher.normalize(existing.stem());
+            if (!stemKey.isEmpty()) {
+                seenStems.add(stemKey);
+            }
+            if (existing.identityText() != null && !existing.identityText().isBlank()) {
+                seenIdentities.add(existing.identityText().strip());
+            }
+            for (String pSlot : existing.pSlots()) {
+                usedPSlots.add(pSlot);
+                QuestionUnit u = unitsBySlot.get(pSlot);
+                if (u != null && u.familyId() != null) {
+                    usedFamilies.add(u.familyId());
+                }
+            }
+            existingSummary.append("- ").append(abbreviate(existing.stem().replace('\n', ' ')))
+                    .append('\n');
+        }
+
+        List<String> unusedPSlots = new ArrayList<>();
+        if (pack != null && pack.materials() != null) {
+            for (PromptBuilder.PracticeMaterial material : pack.materials()) {
+                if (!usedPSlots.contains(material.slot())
+                        && (material.familyId() == null || !usedFamilies.contains(material.familyId()))) {
+                    unusedPSlots.add(material.slot());
+                }
+            }
+        }
+
+        StringBuilder instruction = new StringBuilder();
+        instruction.append("\n\n【练习题补齐要求】\n")
+                .append("本章正文已编写完成，本次无需输出 <<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>>，")
+                .append("只输出一个标准 JSON 数组，包含补齐所需的恰好 ").append(missing)
+                .append(" 道非重复练习题（共需 ").append(required).append(" 道，当前已有 ")
+                .append(merged.size()).append(" 道）。\n");
+        if (!existingSummary.isEmpty()) {
+            instruction.append("已交付题目（严禁重复）：\n").append(existingSummary);
+        }
+        if (!unusedPSlots.isEmpty()) {
+            instruction.append("尚未使用的题库候选槽位：").append(String.join("、", unusedPSlots))
+                    .append("（可优先选用并设 sourceKind=\"BANK\"；仍不足部分依据本章 [S1]..[Sn] 自编 SELF 题补齐）。\n");
+        } else {
+            instruction.append("当前无可用 P 题库候选，请全部依据本章 [S1]..[Sn] 自编非重复练习题")
+                    .append("（sourceKind=\"SELF\"、bankCategory=null、processing=null、")
+                    .append("answerOrigin=\"MODEL_DERIVED\"、pSlots=[]、sSlots=[\"S...\"]）。\n");
+        }
+        instruction.append("注意：只输出标准 JSON 数组，JSON 字符串中的 LaTeX 反斜杠必须双写（例如 \"\\\\(\\\\frac{1}{2}\\\\)\"）。");
+
+        LlmClient.LlmResult result;
+        List<WriterPractice> candidates;
+        try {
+            result = llm.chat(ownerId, task.id(), "Writer", cp.chapter(), "pro",
+                    prompt.system(), prompt.user() + instruction, false);
+            candidates = parsePracticesSection(result.content());
+        } catch (Exception e) {
+            log.warn("章节「{}」定向补题失败，保留原有 {} 道题: {}",
+                    cp.chapter(), merged.size(), abbreviate(e.getMessage()));
+            db.insertTaskEvent(task.id(), "WRITE", "WARN", "PRACTICE_SUPPLEMENT_FAILED", 0);
+            return out;
+        }
+
+        int added = 0;
+        Map<String, String> validCitations = cp.citations() == null ? Map.of() : cp.citations();
+        for (WriterPractice candidate : candidates) {
+            if (added >= missing) {
+                break;
+            }
+            WriterPractice normalized = sanitizeSupplementedPractice(
+                    candidate, seenStems, seenIdentities, usedPSlots, usedFamilies,
+                    unitsBySlot, validCitations);
+            if (normalized != null) {
+                merged.add(normalized);
+                added++;
+            }
+        }
+        if (added > 0) {
+            db.insertTaskEvent(task.id(), "WRITE", "OK", "PRACTICE_SUPPLEMENTED", 0);
+            log.info("章节「{}」定向补题完成：原有 {} 道，补入 {} 道，共 {} 道",
+                    cp.chapter(), out.practices().size(), added, merged.size());
+        } else {
+            db.insertTaskEvent(task.id(), "WRITE", "WARN", "PRACTICE_SUPPLEMENT_FAILED", 0);
+        }
+        return new WriterOutput(out.html(), out.memory(), out.citations(), merged,
+                out.inputTokens() + result.promptTokens(),
+                out.outputTokens() + result.completionTokens());
+    }
+
+    private static WriterPractice sanitizeSupplementedPractice(
+            WriterPractice candidate, Set<String> seenStems, Set<String> seenIdentities,
+            Set<String> usedPSlots, Set<String> usedFamilies,
+            Map<String, QuestionUnit> unitsBySlot, Map<String, String> validCitations) {
+        if (candidate == null || candidate.stem() == null || candidate.stem().isBlank()) {
+            return null;
+        }
+        String stemKey = ChapterNameMatcher.normalize(candidate.stem());
+        String idKey = candidate.identityText() == null ? "" : candidate.identityText().strip();
+        if ((!stemKey.isEmpty() && seenStems.contains(stemKey))
+                || (!idKey.isEmpty() && seenIdentities.contains(idKey))) {
+            return null;
+        }
+
+        List<String> validSSlots = new ArrayList<>();
+        for (String sSlot : candidate.sSlots()) {
+            if (validCitations.containsKey(sSlot) && !validSSlots.contains(sSlot)) {
+                validSSlots.add(sSlot);
+            }
+        }
+
+        WriterPractice sanitized;
+        if (candidate.sourceKind() == PracticeSourceKind.BANK) {
+            if (candidate.pSlots().isEmpty()) {
+                return null;
+            }
+            QuestionUnit firstUnit = null;
+            List<String> candidateFamilies = new ArrayList<>();
+            for (String pSlot : candidate.pSlots()) {
+                QuestionUnit unit = unitsBySlot.get(pSlot);
+                if (unit == null || usedPSlots.contains(pSlot)
+                        || (unit.familyId() != null && usedFamilies.contains(unit.familyId()))) {
+                    return null;
+                }
+                if (firstUnit == null) {
+                    firstUnit = unit;
+                }
+                if (unit.familyId() != null) {
+                    candidateFamilies.add(unit.familyId());
+                }
+            }
+            if (firstUnit == null) {
+                return null;
+            }
+            usedPSlots.addAll(candidate.pSlots());
+            usedFamilies.addAll(candidateFamilies);
+            PracticeProcessing processing = candidate.processing() == null
+                    ? PracticeProcessing.ADAPTED : candidate.processing();
+            sanitized = new WriterPractice(candidate.stem(), candidate.answer(), candidate.analysis(),
+                    PracticeSourceKind.BANK, firstUnit.sourceRole(), processing,
+                    candidate.answerOrigin(), candidate.pSlots(), validSSlots,
+                    candidate.identityText());
+        } else {
+            if (validSSlots.isEmpty() && !validCitations.isEmpty()) {
+                validSSlots.add(validCitations.keySet().iterator().next());
+            }
+            sanitized = new WriterPractice(candidate.stem(), candidate.answer(), candidate.analysis(),
+                    PracticeSourceKind.SELF, null, null, candidate.answerOrigin(),
+                    List.of(), validSSlots, candidate.identityText());
+        }
+
+        if (!stemKey.isEmpty()) {
+            seenStems.add(stemKey);
+        }
+        if (!idKey.isEmpty()) {
+            seenIdentities.add(idKey);
+        }
+        return sanitized;
+    }
+
     private SectionMemory commitChapterResult(TaskRow task, Course course, Plan plan,
                                               Map<String, DocumentRow> docs, PlanChapter cp,
                                               int chapterIndex, PracticeRequirement requirement,
@@ -1597,7 +1907,7 @@ public class GenerateService {
             for (PracticeRepository.BatchItem item : reuse) {
                 delivered.add(item.practice());
                 for (String slot : item.practice().pSlots()) {
-                    String unitId = item.slotTargets().get(slot);
+                    String unitId = PracticeRepository.resolveSlotTarget(item.slotTargets(), "P", slot);
                     if (unitId != null) {
                         com.examhelper.model.Models.QuestionUnit unit =
                                 practiceRepository.getUnit(unitId);
@@ -1626,7 +1936,7 @@ public class GenerateService {
             for (String slot : practice.pSlots()) {
                 com.examhelper.model.Models.QuestionUnit unit = pack.unitsBySlot().get(slot);
                 if (unit != null) {
-                    targets.put(slot, unit.unitId());
+                    targets.put("P:" + slot, unit.unitId());
                     if (familyId == null) {
                         familyId = unit.familyId();
                     }
@@ -1635,7 +1945,7 @@ public class GenerateService {
             for (String slot : practice.sSlots()) {
                 String chunkId = cp.citations().get(slot);
                 if (chunkId != null) {
-                    targets.put(slot, chunkId);
+                    targets.put("S:" + slot, chunkId);
                 }
             }
             items.add(new PracticeRepository.BatchItem(practice, familyId, targets,
@@ -1906,6 +2216,99 @@ public class GenerateService {
         return new ArrayList<>(new LinkedHashSet<>(citedSlots(html)));
     }
 
+    private static final Set<String> LATEX_BFNRT_COMMANDS = Set.of(
+            "frac", "forall", "flat",
+            "beta", "binom", "big", "Big", "bigg", "Bigg", "begin", "bar", "bmod", "bot",
+            "bullet", "boxed", "bf",
+            "theta", "Theta", "tau", "times", "text", "textbf", "textit", "mathrm", "to",
+            "tan", "tanh", "triangle", "tilde", "top", "therefore",
+            "rho", "rightarrow", "Rightarrow", "right", "rceil", "rfloor", "rm",
+            "nu", "nabla", "neq", "ne", "not", "ni", "notin", "natural", "nmid", "norm",
+            "newline");
+
+    /** 修复 JSON 字符串内误写的 LaTeX 单反斜杠（如 \(、\frac、\theta），避免解析报错或被当成控制字符。 */
+    static String repairJsonLatexBackslashes(String json) {
+        if (json == null || json.isEmpty()) {
+            return json == null ? "" : json;
+        }
+        StringBuilder out = new StringBuilder(json.length() + 16);
+        boolean inString = false;
+        int n = json.length();
+        for (int i = 0; i < n; ) {
+            char c = json.charAt(i);
+            if (!inString) {
+                if (c == '"') {
+                    inString = true;
+                }
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (c == '"') {
+                inString = false;
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (c != '\\') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (i + 1 >= n) {
+                out.append("\\\\");
+                i++;
+                continue;
+            }
+            char next = json.charAt(i + 1);
+            if (next == '\\' || next == '"' || next == '/') {
+                out.append('\\').append(next);
+                i += 2;
+                continue;
+            }
+            if (next == 'u' && i + 5 < n && isHex4(json, i + 2)) {
+                out.append(json, i, i + 6);
+                i += 6;
+                continue;
+            }
+            if (next == 'b' || next == 'f' || next == 'n' || next == 'r' || next == 't') {
+                String word = readLetters(json, i + 1);
+                if (LATEX_BFNRT_COMMANDS.contains(word)) {
+                    out.append("\\\\");
+                    i++;
+                } else {
+                    out.append('\\').append(next);
+                    i += 2;
+                }
+                continue;
+            }
+            out.append("\\\\");
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static boolean isHex4(String s, int start) {
+        for (int j = 0; j < 4; j++) {
+            char ch = s.charAt(start + j);
+            boolean hex = (ch >= '0' && ch <= '9')
+                    || (ch >= 'a' && ch <= 'f')
+                    || (ch >= 'A' && ch <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String readLetters(String s, int start) {
+        int end = start;
+        while (end < s.length() && Character.isLetter(s.charAt(end))) {
+            end++;
+        }
+        return s.substring(start, end);
+    }
+
     private static List<WriterPractice> parsePracticesSection(String raw) {
         if (raw == null || raw.isBlank()) {
             return List.of();
@@ -1917,7 +2320,8 @@ public class GenerateService {
             throw new IllegalArgumentException("PRACTICES 段不是有效的 JSON 数组");
         }
         try {
-            JsonNode arr = Json.MAPPER.readTree(cleaned.substring(first, last + 1));
+            String repaired = repairJsonLatexBackslashes(cleaned.substring(first, last + 1));
+            JsonNode arr = Json.MAPPER.readTree(repaired);
             if (!arr.isArray()) {
                 throw new IllegalArgumentException("PRACTICES 段必须为 JSON 数组");
             }
@@ -1938,18 +2342,28 @@ public class GenerateService {
                         item.path("answer").asText(""),
                         item.path("analysis").asText(""),
                         com.examhelper.model.DomainEnums.PracticeSourceKind.valueOf(
-                                item.path("sourceKind").asText("SELF")),
-                        nullableValue(item, "bankCategory",
-                                com.examhelper.model.DomainEnums.BankCategory::valueOf),
-                        nullableValue(item, "processing",
-                                com.examhelper.model.DomainEnums.PracticeProcessing::valueOf),
+                                item.path("sourceKind").asText("SELF").strip().toUpperCase(Locale.ROOT)),
+                        parseNullableEnum(item, "bankCategory",
+                                com.examhelper.model.DomainEnums.BankCategory.class),
+                        parseNullableEnum(item, "processing",
+                                com.examhelper.model.DomainEnums.PracticeProcessing.class),
                         com.examhelper.model.DomainEnums.AnswerOrigin.valueOf(
-                                item.path("answerOrigin").asText("MODEL_DERIVED")),
+                                item.path("answerOrigin").asText("MODEL_DERIVED")
+                                        .strip().toUpperCase(Locale.ROOT)),
                         stringList(item.path("pSlots")), stringList(item.path("sSlots")),
                         item.path("identityText").asText("")));
             }
         }
         return practices;
+    }
+
+    private static <E extends Enum<E>> E parseNullableEnum(JsonNode node, String field,
+                                                           Class<E> enumType) {
+        String value = node.path(field).asText("").strip();
+        if (value.isEmpty() || "null".equalsIgnoreCase(value)) {
+            return null;
+        }
+        return Enum.valueOf(enumType, value.toUpperCase(Locale.ROOT));
     }
 
     private static String stripOuterCodeFence(String text) {

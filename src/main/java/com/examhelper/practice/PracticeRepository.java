@@ -189,6 +189,28 @@ public class PracticeRepository {
                                 List<BatchItem> items) {
     }
 
+    public static String resolveSlotTarget(Map<String, String> slotTargets, String kind,
+                                           String slot) {
+        if (slotTargets == null || slot == null || slot.isBlank()) {
+            return null;
+        }
+        String qualified = kind == null || kind.isBlank() ? null : slotTargets.get(kind + ":" + slot);
+        if (qualified != null && !qualified.isBlank()) {
+            return qualified;
+        }
+        String direct = slotTargets.get(slot);
+        return direct != null && !direct.isBlank() ? direct : null;
+    }
+
+    public int countActiveFamilies(String courseId, long revision) {
+        return (int) db.countSql(
+                "SELECT COUNT(DISTINCT qu.family_id) FROM question_unit qu "
+                        + "JOIN document d ON d.id = qu.document_id "
+                        + "WHERE qu.course_id=? AND qu.status='ACTIVE' "
+                        + "AND qu.source_revision=? AND d.status='OK'",
+                courseId, revision);
+    }
+
     public void commitChapter(String taskId, ChapterCommit commit) {
         db.inTransaction(() -> {
             db.updateSql("DELETE FROM task_practice_citation WHERE practice_id IN "
@@ -210,31 +232,43 @@ public class PracticeRepository {
                     commit.retrievalLatencyMs(), System.currentTimeMillis());
             int practiceIndex = 0;
             for (BatchItem item : commit.items()) {
-                String practiceId = item.reused() && item.reusedFromPracticeId() != null
-                        ? Json.id() : Json.id();
                 WriterPractice practice = item.practice();
+                if (practice == null || practice.stem() == null || practice.stem().isBlank()) {
+                    continue;
+                }
+                String practiceId = Json.id();
+                String answer = practice.answer() == null || practice.answer().isBlank()
+                        ? "见解析" : practice.answer();
+                String analysis = practice.analysis() == null || practice.analysis().isBlank()
+                        ? "见参考答案" : practice.analysis();
                 db.updateSql("INSERT INTO task_practice(practice_id,task_id,section_id,chapter_key,"
                                 + "chapter_index,practice_index,stem,answer,analysis,identity_text,"
                                 + "source_kind,bank_category,processing,answer_origin,family_id,"
                                 + "reused_from_practice_id,cross_chapter_reuse,created_at) "
                                 + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         practiceId, taskId, commit.section().id(), commit.section().chapter(),
-                        commit.chapterIndex(), practiceIndex++, practice.stem(), practice.answer(),
-                        practice.analysis(), practice.identityText(), practice.sourceKind().name(),
+                        commit.chapterIndex(), practiceIndex++, practice.stem(), answer,
+                        analysis, practice.identityText(), practice.sourceKind().name(),
                         practice.bankCategory() == null ? null : practice.bankCategory().name(),
                         practice.processing() == null ? null : practice.processing().name(),
                         practice.answerOrigin().name(), item.familyId(),
                         item.reusedFromPracticeId(), item.reused() ? 1 : 0,
                         System.currentTimeMillis());
-                for (String slot : practice.pSlots()) {
-                    db.updateSql("INSERT INTO task_practice_citation(practice_id,slot_kind,slot,"
-                                    + "target_id) VALUES(?,?,?,?)",
-                            practiceId, "P", slot, item.slotTargets().get(slot));
+                for (String slot : new LinkedHashSet<>(practice.pSlots())) {
+                    String targetId = resolveSlotTarget(item.slotTargets(), "P", slot);
+                    if (targetId != null) {
+                        db.updateSql("INSERT INTO task_practice_citation(practice_id,slot_kind,slot,"
+                                        + "target_id) VALUES(?,?,?,?)",
+                                practiceId, "P", slot, targetId);
+                    }
                 }
-                for (String slot : practice.sSlots()) {
-                    db.updateSql("INSERT INTO task_practice_citation(practice_id,slot_kind,slot,"
-                                    + "target_id) VALUES(?,?,?,?)",
-                            practiceId, "S", slot, item.slotTargets().get(slot));
+                for (String slot : new LinkedHashSet<>(practice.sSlots())) {
+                    String targetId = resolveSlotTarget(item.slotTargets(), "S", slot);
+                    if (targetId != null) {
+                        db.updateSql("INSERT INTO task_practice_citation(practice_id,slot_kind,slot,"
+                                        + "target_id) VALUES(?,?,?,?)",
+                                practiceId, "S", slot, targetId);
+                    }
                 }
                 if (practice.sourceKind() == PracticeSourceKind.BANK && item.familyId() != null) {
                     int updated = db.updateSql("UPDATE task_question_usage SET use_count=use_count+1,"

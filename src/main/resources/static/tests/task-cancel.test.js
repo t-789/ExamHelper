@@ -71,6 +71,16 @@ export default {
       equal(cancelResponseNotice({ controlResult: 'NOT_RUNNING', message: '任务未在运行，无需取消' }).kind, 'idle');
       equal(cancelResponseNotice({ controlResult: 'ALREADY_REQUESTED' }).kind, 'requested');
       equal(cancelResponseNotice({ controlResult: 'ACCEPTED' }).message, '已受理，将在当前章节完成后停止');
+      equal(cancelResponseNotice({
+        controlResult: 'ACCEPTED',
+        status: 'PARTIAL',
+        message: '排队中的任务已取消'
+      }).kind, 'partial');
+      equal(cancelResponseNotice({
+        controlResult: 'ACCEPTED',
+        status: 'PARTIAL',
+        message: '排队中的任务已取消'
+      }).message, '排队中的任务已取消');
     }]
   ]
 };

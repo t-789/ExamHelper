@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.examhelper.model.DomainEnums.BankCategory;
 import com.examhelper.model.Models.ChunkRow;
 import com.examhelper.model.Models.Course;
 import com.examhelper.model.Models.DocumentRow;
+import com.examhelper.model.Models.PracticeRequirement;
 import com.examhelper.retrieve.CitationMap;
+import com.examhelper.write.PromptBuilder.PracticeMaterial;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -138,6 +141,35 @@ class PromptBuilderTest {
         assertTrue(prompt.variableSuffix().contains("本章其余页面索引清单"));
         assertTrue(prompt.variableSuffix().contains("- 《a.pptx》第 5 张 [常考]：补充主题"));
         assertTrue(prompt.variableSuffix().contains("严禁为其编造 [S] 槽位"));
+    }
+
+    @Test
+    void distinguishesZeroPartialAndFullBankGuidanceWithoutChangingCoursePrefix() {
+        ChunkRow c1 = chunk("k1", "第一章材料");
+        ChunkRow c2 = chunk("k2", "第二章材料");
+        Map<String, DocumentRow> docs = Map.of("d1", doc("d1"));
+        PracticeMaterial p1 = new PracticeMaterial("P1", "u1", "f1", BankCategory.EXAM,
+                "题干1", "答1", "解1", "exam.pdf", "PAGE", 1);
+        PracticeMaterial p2 = new PracticeMaterial("P2", "u2", "f2", BankCategory.EXAM,
+                "题干2", "答2", "解2", "exam.pdf", "PAGE", 2);
+
+        PromptBuilder.Prompt zeroBank = builder.build(course, "提纲", "第一章", "standard",
+                PracticeRequirement.exact(3), false, List.of(c1), docs, CitationMap.of(List.of(c1)),
+                "", false, List.of(), "");
+        PromptBuilder.Prompt partialBank = builder.build(course, "提纲", "第二章", "standard",
+                PracticeRequirement.exact(3), false, List.of(c2), docs, CitationMap.of(List.of(c2)),
+                "", false, List.of(p1), "");
+        PromptBuilder.Prompt fullBank = builder.build(course, "提纲", "第二章", "standard",
+                PracticeRequirement.exact(2), false, List.of(c2), docs, CitationMap.of(List.of(c2)),
+                "", false, List.of(p1, p2), "");
+
+        assertEquals(zeroBank.coursePrefix(), partialBank.coursePrefix());
+        assertEquals(partialBank.coursePrefix(), fullBank.coursePrefix());
+        assertTrue(zeroBank.variableSuffix().contains("未检索到匹配题库原题"));
+        assertTrue(zeroBank.variableSuffix().contains("严禁输出 []"));
+        assertTrue(partialBank.variableSuffix().contains("当前仅检索到 1 道题库候选"));
+        assertTrue(partialBank.variableSuffix().contains("还差 2 道"));
+        assertTrue(fullBank.variableSuffix().contains("优先从 P1..P2 中选取"));
     }
 
     private static ChunkRow chunk(String id, String text) {

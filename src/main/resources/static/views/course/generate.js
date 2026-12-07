@@ -9,6 +9,38 @@ const DEPTH_OPTIONS = [
   { value: 'deep', label: '详解（推导与例题）' }
 ];
 
+export const MAX_PRACTICE_TOTAL = 20;
+export const MAX_SELF_PRACTICE_TOTAL = 5;
+
+export function computePracticeLimit(courseType, selectedCount, bankCount) {
+  const chapters = Math.max(0, Number(selectedCount) || 0);
+  const bank = Math.max(0, Number(bankCount) || 0);
+  const type = String(courseType || 'HARD').toUpperCase();
+  if (type === 'LOOKUP') {
+    return {
+      bankCount: bank,
+      max: 0,
+      suggested: 0,
+      selfMode: false,
+      hint: '开卷查阅课以出处索引和概念定位为主，不配练习题'
+    };
+  }
+  if (bank > 0) {
+    const max = Math.min(MAX_PRACTICE_TOTAL, bank);
+    const suggested = chapters > 0 ? Math.min(max, Math.max(1, chapters * 2)) : 0;
+    const hint = bank > MAX_PRACTICE_TOTAL
+      ? `已识别 ${bank} 道去重题库题，单次最多生成 ${max} 道（建议 ${suggested} 道）`
+      : `已识别 ${bank} 道去重题库题，最多可生成 ${max} 道（建议 ${suggested} 道）`;
+    return { bankCount: bank, max, suggested, selfMode: false, hint };
+  }
+  const max = chapters > 0 ? MAX_SELF_PRACTICE_TOTAL : 0;
+  const suggested = chapters > 0 ? Math.min(max, chapters * 2) : 0;
+  const hint = chapters > 0
+    ? `未检测到题库题目，将依据讲义自编；最多 ${max} 道（建议 ${suggested} 道）`
+    : '未检测到题库题目，请先选择章节';
+  return { bankCount: 0, max, suggested, selfMode: true, hint };
+}
+
 const CN_DIGITS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 
 /** 从归一化章节名解析章号；3-1、第三章、chap3 均可。无章号返回 0。 */
@@ -75,9 +107,11 @@ export function renderGenerate(container, ctx, course, options = {}) {
     id: `generate-practice-${courseId}`,
     type: 'number',
     min: '0',
+    max: String(MAX_PRACTICE_TOTAL),
     step: '1',
     value: '0'
   });
+  const practiceHint = h('p', { className: 'muted small field-hint' });
 
   const errorHost = h('div', { className: 'generate-error', 'aria-live': 'polite' });
   const summary = h('p', { className: 'muted small' });
@@ -105,9 +139,37 @@ export function renderGenerate(container, ctx, course, options = {}) {
   let previewSeq = 0;
   let previewTimer = null;
   let resolving = false;
+  let knownBankCount = Math.max(0, Number(options.stats && options.stats.questionUnits) || 0);
+
+  function currentLimit() {
+    return computePracticeLimit(course.type, selected.size, knownBankCount);
+  }
+
+  function syncPracticeControl() {
+    const limit = currentLimit();
+    const isLookup = String(course.type || '').toUpperCase() === 'LOOKUP';
+    practiceInput.max = String(limit.max);
+    practiceInput.setAttribute('max', String(limit.max));
+    practiceInput.disabled = isLookup;
+    if (isLookup) {
+      practiceInput.value = '0';
+    }
+    practiceHint.textContent = limit.hint;
+    return limit;
+  }
 
   function practiceTotal() {
-    return Math.max(0, Number(practiceInput.value || 0));
+    const raw = Number(practiceInput.value);
+    return Number.isFinite(raw) ? Math.max(0, raw) : 0;
+  }
+
+  function overLimitMessage(limit) {
+    const requested = practiceTotal();
+    if (String(course.type || '').toUpperCase() === 'LOOKUP') return '';
+    if (selected.size === 0 || requested <= limit.max) return '';
+    return limit.bankCount > 0
+      ? `练习题最多可生成 ${limit.max} 道（已识别 ${limit.bankCount} 道题库题，建议 ${limit.suggested} 道）。`
+      : `当前未检测到题库题目，依讲义自编最多可生成 ${limit.max} 道（建议 ${limit.suggested} 道）。`;
   }
 
   function chosenNames() {
@@ -138,6 +200,10 @@ export function renderGenerate(container, ctx, course, options = {}) {
   }
 
   function renderPlan(plan) {
+    if (plan && plan.practiceLimit && Number.isFinite(Number(plan.practiceLimit.bankCount))) {
+      knownBankCount = Math.max(0, Number(plan.practiceLimit.bankCount));
+      syncPracticeControl();
+    }
     const names = (plan.chapters || []).map(item => item.chapter);
     const documents = chapterList
       .filter(chapter => names.includes(chapter.name))
@@ -161,9 +227,20 @@ export function renderGenerate(container, ctx, course, options = {}) {
   }
 
   async function previewNow() {
+    const limit = syncPracticeControl();
     if (selected.size === 0 || chapterList.length === 0) {
       planned = null;
       summary.textContent = '请至少选择一个章节';
+      button.disabled = true;
+      return null;
+    }
+    const limitMsg = overLimitMessage(limit);
+    if (limitMsg) {
+      previewSeq += 1;
+      planned = null;
+      previewError = limitMsg;
+      summary.textContent = '题量超出上限';
+      setError(limitMsg, 'warn');
       button.disabled = true;
       return null;
     }
@@ -195,6 +272,22 @@ export function renderGenerate(container, ctx, course, options = {}) {
   }
 
   function refresh() {
+    const limit = syncPracticeControl();
+    const limitMsg = overLimitMessage(limit);
+    if (limitMsg) {
+      if (previewTimer) clearTimeout(previewTimer);
+      previewTimer = null;
+      planned = null;
+      previewError = limitMsg;
+      summary.textContent = '题量超出上限';
+      setError(limitMsg, 'warn');
+      button.disabled = true;
+      return;
+    }
+    if (previewError) {
+      previewError = '';
+      setError('');
+    }
     if (!planned && !previewError) {
       summary.textContent = planSummary(chapterList, selected, practiceTotal());
     }
@@ -274,7 +367,8 @@ export function renderGenerate(container, ctx, course, options = {}) {
     ]),
     h('div', { className: 'field' }, [
       h('label', { className: 'small muted', text: '练习题总题量（0 表示不配题）' }),
-      practiceInput
+      practiceInput,
+      practiceHint
     ]),
     h('div', { className: 'field' }, [
       h('label', { className: 'small muted', text: '补充说明（可选，仅内容偏好）' }),

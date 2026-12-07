@@ -45,14 +45,20 @@ public class StopReasonArbiter {
         };
     }
 
-    /** 生成任务停止候选；语义与索引一致。 */
+    /** 生成任务停止候选；排队中（PENDING）直接立即停止为 PARTIAL，运行中走边界候选。 */
     public ControlResult requestTaskStop(String taskId, StopReason reason) {
         if (taskId == null || taskId.isBlank() || reason == null) {
             return ControlResult.NOT_RUNNING;
         }
         boolean userStop = reason == StopReason.USER_STOPPED;
-        int rows = db.requestTaskStopCandidate(taskId, reason.name(), userStop,
-                System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        if (db.cancelPendingTask(taskId, reason.name(), userStop, now)) {
+            if (userStop) {
+                db.insertTaskEvent(taskId, "CANCEL", "WARN", "USER_STOPPED", 0);
+            }
+            return ControlResult.ACCEPTED;
+        }
+        int rows = db.requestTaskStopCandidate(taskId, reason.name(), userStop, now);
         if (rows > 0) {
             return ControlResult.ACCEPTED;
         }

@@ -8,7 +8,7 @@ export function collectGuideModel(doc) {
   const toc = tocLinks.map(link => {
     const id = String(link.getAttribute('href') || '').replace(/^#/, '');
     return { id, label: String(link.textContent || '').trim() };
-  }).filter(item => item.id && item.label);
+  }).filter(item => item.id && item.label && item.id !== 'sources' && item.id !== 'notes');
 
   const topics = Array.from(doc.querySelectorAll('main .topic')).map((element, index) => ({
     index,

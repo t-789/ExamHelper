@@ -153,9 +153,12 @@ export async function renderTask(ctx) {
 
   async function requestCancel() {
     if (!latest || !canCancelTask(latest.task && latest.task.status) || view.stopping) return;
+    const isQueued = latest.task && latest.task.status === 'PENDING';
     const confirmed = await confirmAction({
       title: '确认取消生成？',
-      message: '将在当前章节完成后停止，已完成章节会保留；未生成章节标注为“未生成（已停止）”，已消耗 token 仍计入额度。',
+      message: isQueued
+        ? '任务尚未开始生成，取消后将立即停止，之后仍可点击“继续生成”或删除。'
+        : '将在当前章节完成后停止，已完成章节会保留；未生成章节标注为“未生成（已停止）”，已消耗 token 仍计入额度。',
       confirmLabel: '确认取消',
       cancelLabel: '继续生成',
       danger: true
@@ -172,6 +175,9 @@ export async function renderTask(ctx) {
         view.requestedAt = 0;
         toast(notice.message);
         await refreshDetail();
+        if (!isRunningTaskStatus(latest.task && latest.task.status)) {
+          polling.stop(`task:${taskId}`);
+        }
         return;
       }
       toast(notice.message);

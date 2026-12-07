@@ -494,6 +494,32 @@ public class Db {
         requestTaskStopCandidate(id, "USER_STOPPED", true, System.currentTimeMillis());
     }
 
+    public synchronized boolean startPendingTask(String id) {
+        return updateCount(
+                "UPDATE task SET status='RUNNING',error=NULL WHERE id=? AND status='PENDING'",
+                id) > 0;
+    }
+
+    public synchronized boolean cancelPendingTask(String id, String reason, boolean userStop,
+                                                  long now) {
+        int tokensUsed = totalTokens(id).total();
+        return updateCount("""
+                UPDATE task SET
+                  status='PARTIAL',
+                  stop_reason=?,
+                  error=NULL,
+                  cancel_requested=CASE WHEN ?=1 THEN 1 ELSE cancel_requested END,
+                  cancel_requested_at=CASE WHEN ?=1 THEN COALESCE(cancel_requested_at, ?)
+                                           ELSE cancel_requested_at END,
+                  pending_stop_reason=COALESCE(pending_stop_reason, ?),
+                  pending_stop_at=COALESCE(pending_stop_at, ?),
+                  finished_at=?,
+                  tokens_used=?
+                WHERE id=? AND status='PENDING'""",
+                reason, userStop ? 1 : 0, userStop ? 1 : 0, now, reason, now, now, tokensUsed,
+                id) > 0;
+    }
+
     /**
      * 停止候选条件写入：仅 RUNNING 且尚无候选时生效。
      * 用户停止额外记录 cancel_requested/cancel_requested_at；额度与预算只写候选。

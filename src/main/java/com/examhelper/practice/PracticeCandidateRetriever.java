@@ -24,8 +24,15 @@ public final class PracticeCandidateRetriever {
 
     public List<Candidate> retrieve(String chapterName, List<QuestionUnit> units,
                                     Map<String, DocumentRow> documents, Set<String> usedFamilies) {
+        return retrieve(chapterName, List.of(), units, documents, usedFamilies);
+    }
+
+    public List<Candidate> retrieve(String chapterName, List<String> chapterKeywords,
+                                    List<QuestionUnit> units, Map<String, DocumentRow> documents,
+                                    Set<String> usedFamilies) {
         List<Candidate> result = new ArrayList<>();
         int chapter = chapterNumbers.parse(chapterName);
+        List<String> safeKeywords = chapterKeywords == null ? List.of() : chapterKeywords;
         for (QuestionUnit unit : units) {
             DocumentRow document = documents.get(unit.documentId());
             if (document == null || !"OK".equals(document.status())) {
@@ -37,9 +44,20 @@ public final class PracticeCandidateRetriever {
             if (chapter > 0 && unit.declaredChapterNumbers().contains(chapter)) {
                 matchType = PracticeMatchType.CHAPTER_NUMBER;
             } else {
-                terms = nameMatcher.matchedTerms(chapterName, unit.stem(), document.relPath());
-                if (!terms.isEmpty()) {
+                List<String> nameTerms = nameMatcher.matchedTerms(chapterName, unit.stem(),
+                        document.relPath());
+                boolean allowTopicKeywords = !safeKeywords.isEmpty()
+                        && (unit.declaredChapterNumbers().isEmpty() || chapter <= 0);
+                List<String> topicTerms = allowTopicKeywords
+                        ? nameMatcher.matchKeywords(safeKeywords, searchableTexts(unit))
+                        : List.of();
+                if (!nameTerms.isEmpty()) {
                     matchType = PracticeMatchType.CHAPTER_NAME;
+                    terms = topicTerms.isEmpty() ? nameTerms
+                            : ChapterNameMatcher.mergeNonSubsumed(nameTerms, topicTerms);
+                } else if (!topicTerms.isEmpty()) {
+                    matchType = PracticeMatchType.TOPIC_KEYWORD;
+                    terms = topicTerms;
                 }
             }
             if (matchType == null) {
@@ -49,8 +67,11 @@ public final class PracticeCandidateRetriever {
         }
         result.sort(Comparator
                 .comparing(Candidate::usedInTask)
-                .thenComparing(candidate -> candidate.matchType() == PracticeMatchType.CHAPTER_NUMBER
-                        ? 0 : 1)
+                .thenComparingInt(candidate -> matchTypeRank(candidate.matchType()))
+                .thenComparing(Comparator.comparingInt(
+                        (Candidate candidate) -> candidate.matchedTerms().size()).reversed())
+                .thenComparing(Comparator.comparingInt(
+                        (Candidate candidate) -> matchedCharLength(candidate.matchedTerms())).reversed())
                 .thenComparing(candidate -> candidate.unit().sourceRole() == BankCategory.EXAM
                         ? 0 : 1)
                 .thenComparing(candidate -> candidate.document().relPath())
@@ -65,5 +86,32 @@ public final class PracticeCandidateRetriever {
             }
         }
         return deduplicated;
+    }
+
+    private static String[] searchableTexts(QuestionUnit unit) {
+        String body = (unit.fullText() == null || unit.fullText().isBlank())
+                ? unit.stem() : unit.fullText();
+        return new String[]{body, unit.answerText(), unit.analysisText()};
+    }
+
+    private static int matchTypeRank(PracticeMatchType matchType) {
+        if (matchType == null) {
+            return 3;
+        }
+        return switch (matchType) {
+            case CHAPTER_NUMBER -> 0;
+            case CHAPTER_NAME -> 1;
+            case TOPIC_KEYWORD -> 2;
+        };
+    }
+
+    private static int matchedCharLength(List<String> terms) {
+        int total = 0;
+        if (terms != null) {
+            for (String term : terms) {
+                total += term == null ? 0 : term.length();
+            }
+        }
+        return total;
     }
 }

@@ -360,6 +360,7 @@ public class ApiController {
         stats.put("lowTextPages", docs.stream().mapToInt(DocumentRow::lowTextPages).sum());
         stats.put("cleanRate", rawChars == 0 ? 0.0
                 : Math.round(cleanChars * 10000.0 / rawChars) / 10000.0);
+        stats.put("questionUnits", generate.availableBankQuestionCount(id));
         return stats;
     }
 
@@ -558,6 +559,9 @@ public class ApiController {
         requireTaskOwner(id);
         ControlResult result = stopArbiter.requestTaskStop(id, StopReason.USER_STOPPED);
         TaskRow task = db.getTask(id);
+        if (task != null && "PARTIAL".equals(task.status())) {
+            generate.cancelQueued(id);
+        }
         StopReason stopReason = null;
         if (task != null && "PARTIAL".equals(task.status())
                 && task.stopReason() != null && !task.stopReason().isBlank()) {
@@ -581,7 +585,9 @@ public class ApiController {
     /** 不阻塞到章节结束：只回写首个候选与当前真实状态。 */
     private static String cancelMessage(ControlResult result, TaskRow task) {
         return switch (result) {
-            case ACCEPTED -> "已受理停止请求，将在当前章节完成后停止";
+            case ACCEPTED -> task != null && "PARTIAL".equals(task.status())
+                    ? "排队中的任务已取消"
+                    : "已受理停止请求，将在当前章节完成后停止";
             case ALREADY_REQUESTED -> "停止请求已受理，等待当前章节完成";
             case ALREADY_PARTIAL -> "任务已部分完成，无需重复取消";
             case ALREADY_DONE -> "任务已完成，无需取消";
