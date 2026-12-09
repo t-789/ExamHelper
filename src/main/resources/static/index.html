@@ -9,15 +9,20 @@
 <body>
 <header class="app-header">
   <a class="brand" href="#/home">ExamHelper</a>
-  <span class="tagline">期末复习智能体 · 少喂上下文，多出效果</span>
+  <span id="app-tagline" class="tagline">期末复习智能体 · 少喂上下文，多出效果</span>
   <span id="mode" class="mode">检测中…</span>
   <span id="user-box" class="user-box"></span>
+  <button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch language">
+    <span data-lang="zh" class="active">中文</span>
+    <span class="lang-sep">/</span>
+    <span data-lang="en">EN</span>
+  </button>
 </header>
 <main id="app" class="app-main">
   <p class="muted">正在加载…</p>
 </main>
 <footer class="app-footer">
-  <span>上下文控制 · 原文溯源 · token 看板</span>
+  <span id="app-footer-left">上下文控制 · 原文溯源 · token 看板</span>
   <span>v1.0</span>
 </footer>
 <script type="module" src="/app.js"></script>

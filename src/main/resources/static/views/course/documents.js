@@ -1,27 +1,30 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
-import { DOCUMENT_STATUS, formatNumber } from '../../model.js';
+import { docStatusLabel, tr } from '../../i18n.js';
+import { formatNumber } from '../../model.js';
 
 const STATUS_ORDER = ['OK', 'LOW_TEXT', 'SKIPPED', 'ERROR', 'PROCESSING'];
 export const AUTO_COLLAPSE_THRESHOLD = 5;
-const ROLE_LABELS = {
-  LECTURE: '教学资料',
-  EXAM: '真题试卷',
-  HOMEWORK: '练习作业',
-  OTHER: '其他'
-};
+
+function roleLabel(role) {
+  const key = String(role || 'LECTURE').toUpperCase();
+  if (key === 'EXAM') return tr('真题试卷', 'Past Exam');
+  if (key === 'HOMEWORK') return tr('练习作业', 'Homework');
+  if (key === 'OTHER') return tr('其他', 'Other');
+  return tr('教学资料', 'Lecture / Reading');
+}
 
 function roleBadge(role) {
   const key = String(role || 'LECTURE').toUpperCase();
   return h('span', {
     className: `badge role-${key.toLowerCase()}`,
-    text: ROLE_LABELS[key] || ROLE_LABELS.LECTURE
+    text: roleLabel(key)
   });
 }
 
 function statusBadge(status) {
   const key = STATUS_ORDER.includes(status) ? status : 'SKIPPED';
   const className = key === 'OK' ? 'ok' : key === 'LOW_TEXT' ? 'low' : key === 'ERROR' ? 'err' : key === 'PROCESSING' ? 'run' : 'skip';
-  return h('span', { className: `badge ${className}`, text: DOCUMENT_STATUS[key] || key });
+  return h('span', { className: `badge ${className}`, text: docStatusLabel(key) || key });
 }
 
 /** 仅 ERROR 且后端确认来源存在、无活动重试时提供重试入口。 */
@@ -37,15 +40,15 @@ export function isRetryInProgress(document) {
 }
 
 export function retryButtonLabel(retrying) {
-  return retrying ? '重试中…' : '重试';
+  return retrying ? tr('重试中…', 'Retrying…') : tr('重试', 'Retry');
 }
 
 export function retryCompletionText(document) {
   const status = String(document && document.retryStatus || '').toUpperCase();
-  if (status === 'OK') return '重试成功，资料已恢复';
-  if (status === 'LOW_TEXT') return '重试完成，但文本不足；目前暂不支持 OCR';
-  if (status === 'ERROR') return '重试仍未成功，请查看失败原因';
-  return '重试完成';
+  if (status === 'OK') return tr('重试成功，资料已恢复', 'Retry succeeded; file parsed.');
+  if (status === 'LOW_TEXT') return tr('重试完成，但文本不足；目前暂不支持 OCR', 'Retry completed with low extractable text (OCR not yet supported).');
+  if (status === 'ERROR') return tr('重试仍未成功，请查看失败原因', 'Retry failed; check the error message.');
+  return tr('重试完成', 'Retry complete');
 }
 
 export function applyDocumentUpdate(documents, fresh) {
@@ -76,31 +79,31 @@ export function documentSections(documents) {
 export function documentRow(document, options = {}) {
   const meta = [
     document.ext ? String(document.ext).toUpperCase() : '',
-    document.pages ? `${formatNumber(document.pages)} 页` : '',
-    document.cleanChars ? `${formatNumber(document.cleanChars)} 字符` : ''
+    document.pages ? tr(`${formatNumber(document.pages)} 页`, `${formatNumber(document.pages)} pages`) : '',
+    document.cleanChars ? tr(`${formatNumber(document.cleanChars)} 字符`, `${formatNumber(document.cleanChars)} chars`) : ''
   ].filter(Boolean).join(' · ');
   const children = [
     h('div', { className: 'grow' }, [
-      h('div', { className: 'path', text: document.relPath || '未知文件' }),
+      h('div', { className: 'path', text: document.relPath || tr('未知文件', 'Unknown File') }),
       h('div', { className: 'muted small', text: meta })
     ]),
     roleBadge(document.role),
     statusBadge(document.status)
   ];
   if (document.status === 'LOW_TEXT') {
-    children.push(h('span', { className: 'badge low', text: `${formatNumber(document.lowTextPages)} 页低文本` }));
+    children.push(h('span', { className: 'badge low', text: tr(`${formatNumber(document.lowTextPages)} 页低文本`, `${formatNumber(document.lowTextPages)} low-text pages`) }));
   }
   if (document.skipReason) {
-    const prefix = document.status === 'ERROR' ? '失败原因：' : '';
+    const prefix = document.status === 'ERROR' ? tr('失败原因：', 'Error: ') : '';
     const ocrNote = document.status === 'LOW_TEXT' && !document.skipReason.includes('暂不支持')
-      ? '；目前暂不支持 OCR' : '';
+      ? tr('；目前暂不支持 OCR', '; OCR is not currently supported') : '';
     children.push(h('span', { className: 'muted small', text: `${prefix}${document.skipReason}${ocrNote}` }));
   }
   if (document.lastRetryError && document.lastRetryError !== document.skipReason) {
-    children.push(h('span', { className: 'muted small', text: `最近重试：${document.lastRetryError}` }));
+    children.push(h('span', { className: 'muted small', text: tr(`最近重试：${document.lastRetryError}`, `Last retry: ${document.lastRetryError}`) }));
   }
   if (isRetryInProgress(document)) {
-    children.push(h('span', { className: 'badge run', text: '重试中' }));
+    children.push(h('span', { className: 'badge run', text: tr('重试中', 'Retrying') }));
   }
   if (isRetryAvailable(document)) {
     const retrying = Boolean(options.retrying);
@@ -125,7 +128,10 @@ export function renderDocuments(container, documents, options = {}) {
   if (!list.length) {
     replaceChildren(container, h('p', {
       className: 'muted small',
-      text: options.emptyText || '尚未导入资料。上传 zip 后，这里会列出成功、跳过与失败的文件及原因。'
+      text: options.emptyText || tr(
+        '尚未导入资料。上传 zip 后，这里会列出成功、跳过与失败的文件及原因。',
+        'No materials imported yet. Upload a .zip archive to inspect parsed, skipped, and low-text files.'
+      )
     }));
     return;
   }
@@ -178,7 +184,7 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
     return current.LOW_TEXT.length + current.SKIPPED.length + current.ERROR.length;
   };
   const listHost = h('div', { className: 'doc-list-host' });
-  const filters = h('div', { className: 'filters', role: 'group', 'aria-label': '资料状态筛选' });
+  const filters = h('div', { className: 'filters', role: 'group', 'aria-label': tr('资料状态筛选', 'Filter files by status') });
   const summary = h('span', { className: 'muted small' });
   let expanded = options.defaultExpanded !== undefined
     ? Boolean(options.defaultExpanded)
@@ -195,15 +201,18 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
 
   function drawSummary() {
     const current = groups();
-    summary.textContent = `共 ${formatNumber(list.length)} 份 · 可用 ${formatNumber(current.OK.length)} · 需注意 ${formatNumber(warnCount())}`;
+    summary.textContent = tr(
+      `共 ${formatNumber(list.length)} 份 · 可用 ${formatNumber(current.OK.length)} · 需注意 ${formatNumber(warnCount())}`,
+      `${formatNumber(list.length)} total · ${formatNumber(current.OK.length)} usable · ${formatNumber(warnCount())} need attention`
+    );
   }
 
   const filterOptions = [
-    { key: 'ALL', label: '全部' },
-    { key: 'OK', label: '已解析' },
-    { key: 'LOW_TEXT', label: '低文本' },
-    { key: 'SKIPPED', label: '已跳过' },
-    { key: 'ERROR', label: '失败' }
+    { key: 'ALL', label: tr('全部', 'All') },
+    { key: 'OK', label: tr('已解析', 'Parsed') },
+    { key: 'LOW_TEXT', label: tr('低文本', 'Low Text') },
+    { key: 'SKIPPED', label: tr('已跳过', 'Skipped') },
+    { key: 'ERROR', label: tr('失败', 'Failed') }
   ];
 
   function draw() {
@@ -211,7 +220,9 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
     const hasDocs = list.length > 0;
     toggleButton.hidden = !hasDocs;
     if (hasDocs) {
-      toggleButton.textContent = expanded ? '收起清单' : `展开清单（${formatNumber(list.length)}）`;
+      toggleButton.textContent = expanded
+        ? tr('收起清单', 'Collapse')
+        : tr(`展开清单（${formatNumber(list.length)}）`, `Expand (${formatNumber(list.length)})`);
       toggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     }
     if (!expanded && hasDocs) {
@@ -221,7 +232,7 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
       listHost.hidden = false;
       const filtered = active === 'ALL' ? list : list.filter(document => document.status === active);
       renderDocuments(listHost, filtered, {
-        emptyText: '该分类下没有文件。',
+        emptyText: tr('该分类下没有文件。', 'No files in this category.'),
         rowOptions: {
           onRetry: retryDocument,
           isRetrying: document => retrying.has(document.id),
@@ -322,7 +333,7 @@ export function renderDocumentsWithFilters(container, documents, options = {}) {
 
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '资料清单' }),
+      h('h2', { text: tr('资料清单', 'Course Files') }),
       h('div', { className: 'row doc-head-actions' }, [summary, toggleButton])
     ]),
     filters,

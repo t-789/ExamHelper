@@ -4,7 +4,7 @@ import com.examhelper.model.DomainEnums.PracticeMode;
 import com.examhelper.model.Models.PracticeRequirement;
 import java.util.Set;
 
-/** 需求范围解析结果：章节索引为 1-based；空集合表示全部章节。 */
+/** 需求范围解析结果：章节索引为 1-based；空集合表示全部章节；language 默认 zh。 */
 public record PlanSpec(
         Set<Integer> chapterIndexes,
         Set<Integer> detailIndexes,
@@ -17,14 +17,37 @@ public record PlanSpec(
         Long practiceTarget,
         Long practiceMinimum,
         Long practiceMaximum,
-        boolean practicePerChapterScope
+        boolean practicePerChapterScope,
+        String language
 ) {
+    public PlanSpec {
+        language = normalizeLanguage(language);
+    }
+
+    public PlanSpec(Set<Integer> chapterIndexes, Set<Integer> detailIndexes, String depth,
+                    int practiceTotal, int practicePerChapter, boolean formulaOnly, String raw,
+                    PracticeMode practiceMode, Long practiceTarget, Long practiceMinimum,
+                    Long practiceMaximum, boolean practicePerChapterScope) {
+        this(chapterIndexes, detailIndexes, depth, practiceTotal, practicePerChapter, formulaOnly,
+                raw, practiceMode, practiceTarget, practiceMinimum, practiceMaximum,
+                practicePerChapterScope, "zh");
+    }
+
     public PlanSpec(Set<Integer> chapterIndexes, Set<Integer> detailIndexes, String depth,
                     int practiceTotal, int practicePerChapter, boolean formulaOnly, String raw) {
         this(chapterIndexes, detailIndexes, depth, practiceTotal, practicePerChapter, formulaOnly,
                 raw, inferMode(practiceTotal, practicePerChapter, formulaOnly),
                 exactTarget(practiceTotal, practicePerChapter), minimum(practiceTotal, practicePerChapter),
-                null, practicePerChapter > 0);
+                null, practicePerChapter > 0, "zh");
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isEnglish() {
+        return "en".equalsIgnoreCase(language);
+    }
+
+    public static String normalizeLanguage(String lang) {
+        return lang != null && "en".equalsIgnoreCase(lang.strip()) ? "en" : "zh";
     }
 
     public boolean needPractice() {

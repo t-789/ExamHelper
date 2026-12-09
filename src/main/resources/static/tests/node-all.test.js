@@ -31,6 +31,7 @@ import cancelFlow from './cancel-flow.test.js';
 import taskCancel from './task-cancel.test.js';
 import chunkUpload from './chunk-upload.test.js';
 import documents from './documents.test.js';
+import i18n from './i18n.test.js';
 
 const suites = [
   model,
@@ -63,7 +64,8 @@ const suites = [
   cancelFlow,
   taskCancel,
   chunkUpload,
-  documents
+  documents,
+  i18n
 ];
 
 installFakeDom();

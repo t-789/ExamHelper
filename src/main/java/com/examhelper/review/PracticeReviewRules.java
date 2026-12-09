@@ -16,10 +16,19 @@ public final class PracticeReviewRules {
     public static final String COUNT_MISMATCH = "PRACTICE_COUNT_MISMATCH";
     public static final String FABRICATED_SOURCE = "FABRICATED_BANK_SOURCE";
     public static final String INVALID_P = "INVALID_P_CITATION";
+    public static final String LANGUAGE_MISMATCH = "PRACTICE_LANGUAGE_MISMATCH";
 
     public List<ReviewFinding> check(String chapter, PracticeRequirement requirement,
                                      List<WriterPractice> practices,
                                      Map<String, QuestionUnit> unitsBySlot, boolean stopped) {
+        return check(chapter, requirement, practices, unitsBySlot, stopped, "zh");
+    }
+
+    public List<ReviewFinding> check(String chapter, PracticeRequirement requirement,
+                                     List<WriterPractice> practices,
+                                     Map<String, QuestionUnit> unitsBySlot, boolean stopped,
+                                     String language) {
+        boolean english = "en".equalsIgnoreCase(language);
         List<ReviewFinding> findings = new ArrayList<>();
         List<WriterPractice> list = practices == null ? List.of() : practices;
         if (!stopped && !matchesCount(requirement, list.size())) {
@@ -55,6 +64,16 @@ public final class PracticeReviewRules {
                     && !identities.add(practice.identityText().strip())) {
                 findings.add(ReviewFinding.rule(FABRICATED_SOURCE, ReviewFinding.WARNING, null,
                         "章节「" + chapter + "」出现同章重复题目"));
+            }
+            if (english) {
+                String combined = (practice.stem() == null ? "" : practice.stem()) + "\n"
+                        + (practice.answer() == null ? "" : practice.answer()) + "\n"
+                        + (practice.analysis() == null ? "" : practice.analysis());
+                if (ReviewRules.containsSubstantialChinese(combined, true)) {
+                    findings.add(ReviewFinding.rule(LANGUAGE_MISMATCH, ReviewFinding.FATAL, null,
+                            "Chapter \"" + chapter + "\" contains a practice item with untranslated "
+                                    + "Chinese text; translate every stem, answer, and analysis into English."));
+                }
             }
         }
         return findings;

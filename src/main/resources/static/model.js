@@ -1,7 +1,10 @@
+import { taskStatusLabel, tr } from './i18n.js';
+
 export const COURSE_TYPES = Object.freeze({
   HARD: '硬核核心课',
   PASS: '及格导向课',
-  LOOKUP: '开卷查阅课'
+  LOOKUP: '开卷查阅课',
+  HUMANITIES: '人文/伦理讨论课'
 });
 
 export const DOCUMENT_STATUS = Object.freeze({
@@ -106,8 +109,8 @@ export function isTerminalTaskStatus(status) {
 
 export function validateCourseName(name) {
   const value = String(name ?? '').trim();
-  if (!value) return '请输入课程名称';
-  if (value.length > 60) return '课程名称不能超过 60 个字符';
+  if (!value) return tr('请输入课程名称', 'Please enter a course name');
+  if (value.length > 60) return tr('课程名称不能超过 60 个字符', 'Course name must be at most 60 characters');
   return null;
 }
 
@@ -116,7 +119,7 @@ export function isZipFileName(name) {
 }
 
 export function validateCourseType(type) {
-  return Object.prototype.hasOwnProperty.call(COURSE_TYPES, type) ? null : '请选择课程类型';
+  return Object.prototype.hasOwnProperty.call(COURSE_TYPES, type) ? null : tr('请选择课程类型', 'Please choose a course type');
 }
 
 export function validatePositiveInteger(value, options = {}) {
@@ -142,25 +145,31 @@ export function validateNonNegativeInteger(value, options = {}) {
 
 export function validateUsername(value) {
   const raw = String(value ?? '').trim();
-  if (!raw) return '请输入用户名';
-  if (!/^[a-zA-Z0-9_]{4,32}$/.test(raw)) return '用户名需为 4–32 位字母、数字或下划线';
+  if (!raw) return tr('请输入用户名', 'Please enter a username');
+  if (!/^[a-zA-Z0-9_]{4,32}$/.test(raw)) {
+    return tr('用户名需为 4–32 位字母、数字或下划线', 'Username must be 4–32 letters, digits, or underscores');
+  }
   return null;
 }
 
 export function validatePassword(value, username = '') {
   const raw = String(value ?? '');
-  if (!raw) return '请输入密码';
-  if (raw.length < 8) return '密码至少 8 位';
-  if (!/[a-zA-Z]/.test(raw) || !/\d/.test(raw)) return '密码需同时包含字母和数字';
-  if (username && raw.toLowerCase() === String(username).trim().toLowerCase()) return '密码不能与用户名相同';
+  if (!raw) return tr('请输入密码', 'Please enter a password');
+  if (raw.length < 8) return tr('密码至少 8 位', 'Password must be at least 8 characters');
+  if (!/[a-zA-Z]/.test(raw) || !/\d/.test(raw)) {
+    return tr('密码需同时包含字母和数字', 'Password must include both letters and digits');
+  }
+  if (username && raw.toLowerCase() === String(username).trim().toLowerCase()) {
+    return tr('密码不能与用户名相同', 'Password cannot match username');
+  }
   return null;
 }
 
 export function validateLoginForm(values = {}) {
   const errors = {};
   const username = String(values.username ?? '').trim();
-  if (!username) errors.username = '请输入用户名';
-  if (!String(values.password ?? '')) errors.password = '请输入密码';
+  if (!username) errors.username = tr('请输入用户名', 'Please enter a username');
+  if (!String(values.password ?? '')) errors.password = tr('请输入密码', 'Please enter a password');
   return errors;
 }
 
@@ -170,14 +179,16 @@ export function validateRegisterForm(values = {}) {
   const usernameError = validateUsername(username);
   if (usernameError) errors.username = usernameError;
   const displayName = String(values.displayName ?? '').trim();
-  if (!displayName) errors.displayName = '请输入显示名称';
-  else if (displayName.length > 32) errors.displayName = '显示名称不能超过 32 个字符';
+  if (!displayName) errors.displayName = tr('请输入显示名称', 'Please enter a display name');
+  else if (displayName.length > 32) {
+    errors.displayName = tr('显示名称不能超过 32 个字符', 'Display name must be at most 32 characters');
+  }
   const passwordError = validatePassword(values.password, username);
   if (passwordError) errors.password = passwordError;
   const confirmPassword = String(values.confirmPassword ?? '');
-  if (!confirmPassword) errors.confirmPassword = '请再次输入密码';
+  if (!confirmPassword) errors.confirmPassword = tr('请再次输入密码', 'Please re-enter your password');
   else if (confirmPassword !== String(values.password ?? '')) {
-    errors.confirmPassword = '两次输入的密码不一致';
+    errors.confirmPassword = tr('两次输入的密码不一致', 'Passwords do not match');
   }
   return errors;
 }
@@ -202,7 +213,7 @@ export function projectTaskState(status) {
   const normalized = normalizeTaskStatus(status);
   return {
     status: normalized,
-    label: TASK_STATUS[normalized],
+    label: taskStatusLabel(normalized),
     terminal: isTerminalTaskStatus(normalized),
     canOpenGuide: normalized === 'DONE' || normalized === 'PARTIAL'
   };
@@ -210,15 +221,15 @@ export function projectTaskState(status) {
 
 function chapterTitle(chapter, index) {
   const title = chapter && (chapter.title ?? chapter.chapter ?? chapter.name);
-  return String(title ?? '').trim() || `第 ${index + 1} 章`;
+  return String(title ?? '').trim() || tr(`第 ${index + 1} 章`, `Chapter ${index + 1}`);
 }
 
 function notGeneratedLabel(stopReason) {
   const reason = String(stopReason || '').toUpperCase();
-  if (reason === 'USER_STOPPED') return '未生成（已停止）';
-  if (reason === 'QUOTA_EXHAUSTED') return '未生成（额度不足）';
-  if (reason === 'BUDGET_EXHAUSTED') return '未生成（预算不足）';
-  return '未生成';
+  if (reason === 'USER_STOPPED') return tr('未生成（已停止）', 'Not Generated (Stopped)');
+  if (reason === 'QUOTA_EXHAUSTED') return tr('未生成（额度不足）', 'Not Generated (Quota Exhausted)');
+  if (reason === 'BUDGET_EXHAUSTED') return tr('未生成（预算不足）', 'Not Generated (Budget Exhausted)');
+  return tr('未生成', 'Not Generated');
 }
 
 export function projectChapters(plan, sections, taskStatus, stopReason = '', runningIndices = null) {
@@ -277,7 +288,7 @@ export function projectChapters(plan, sections, taskStatus, stopReason = '', run
       idx: item.idx,
       title: item.title,
       state,
-      label: state === 'DONE' ? '已完成' : state === 'RUNNING' ? '生成中' : '未开始',
+      label: state === 'DONE' ? tr('已完成', 'Done') : state === 'RUNNING' ? tr('生成中', 'Generating') : tr('未开始', 'Pending'),
       inputTokens: section ? toFiniteNonNegative(section.inputTokens) : 0,
       outputTokens: section ? toFiniteNonNegative(section.outputTokens) : 0,
       memory: section ? String(section.memory ?? '') : ''
@@ -291,7 +302,7 @@ export function projectChapters(plan, sections, taskStatus, stopReason = '', run
   if (normalizedStatus === 'FAILED') {
     return projected.map(item => (item.state === 'DONE'
       ? item
-      : { ...item, state: 'PENDING', label: '未生成' }));
+      : { ...item, state: 'PENDING', label: tr('未生成', 'Not Generated') }));
   }
   return projected;
 }
@@ -391,11 +402,11 @@ export function projectFileProgress(source = {}) {
 
 export function indexGateMessage(state) {
   const status = normalizeIndexStatus(state && state.status);
-  if (status === 'RUNNING') return '索引正在处理中，请等待完成后再生成复习资料。';
-  if (status === 'PARTIAL') return '索引未完整完成，请继续或重新索引后再生成复习资料。';
-  if (status === 'FAILED') return '上次索引失败，请重新索引后再生成复习资料。';
+  if (status === 'RUNNING') return tr('索引正在处理中，请等待完成后再生成复习资料。', 'Indexing is in progress. Please wait until it finishes before generating.');
+  if (status === 'PARTIAL') return tr('索引未完整完成，请继续或重新索引后再生成复习资料。', 'Indexing is incomplete. Please resume or re-run indexing before generating.');
+  if (status === 'FAILED') return tr('上次索引失败，请重新索引后再生成复习资料。', 'The previous indexing run failed. Please re-index before generating.');
   if (status === 'DONE') return '';
-  return '当前课程尚未建立索引，请先在课程页完成索引后再生成复习资料。';
+  return tr('当前课程尚未建立索引，请先在课程页完成索引后再生成复习资料。', 'This course has not been indexed yet. Please build the index first.');
 }
 
 export function projectIndexState(state) {
@@ -476,24 +487,36 @@ export function shouldStopIndexPolling(state) {
 
 export function indexPartialText(stopReason) {
   const reason = String(stopReason || '').toUpperCase();
-  const label = STOP_REASON_TEXT[reason];
-  return label ? `部分完成（${label}）` : '部分完成';
+  const label = reason === 'USER_STOPPED' ? tr('用户停止', 'Stopped by User')
+    : reason === 'QUOTA_EXHAUSTED' ? tr('额度耗尽', 'Quota Exhausted')
+      : reason === 'BUDGET_EXHAUSTED' ? tr('预算不足', 'Budget Exhausted')
+        : '';
+  return label ? tr(`部分完成（${label}）`, `Partial (${label})`) : tr('部分完成', 'Partial');
 }
 
 export function indexInterruptedText(state) {
-  return `可继续索引（已完成 ${formatNumber(state && state.processed)} 个片段）`;
+  return tr(
+    `可继续索引（已完成 ${formatNumber(state && state.processed)} 个片段）`,
+    `Resumable (${formatNumber(state && state.processed)} chunks completed)`
+  );
 }
 
 export function indexSnapshotWarning(state) {
   if (!state || state.snapshotSaved !== false) return '';
-  return '进度未确认保存，已完成成果以系统对账为准；当前显示不代表已保存或已完成。';
+  return tr(
+    '进度未确认保存，已完成成果以系统对账为准；当前显示不代表已保存或已完成。',
+    'Progress snapshot is not yet confirmed saved; completed chunks will be reconciled by the server.'
+  );
 }
 
 export function indexLoadErrorText(error) {
   const status = Number(error && error.status || 0);
   const code = String(error && error.code || '').toUpperCase();
   if (status === 503 || code === 'INDEX_STATE_UNAVAILABLE') {
-    return '进度状态暂时不可用，正在按原节奏重试读取；进度未确认保存，已完成成果以系统对账为准。';
+    return tr(
+      '进度状态暂时不可用，正在按原节奏重试读取；进度未确认保存，已完成成果以系统对账为准。',
+      'Index status is temporarily unavailable; retrying automatically.'
+    );
   }
   return '';
 }
@@ -501,14 +524,14 @@ export function indexLoadErrorText(error) {
 export function indexActionErrorText(error) {
   const status = Number(error && error.status || 0);
   const code = String(error && error.code || '').toUpperCase();
-  if (code === 'QUOTA_EXCEEDED') return '今日额度不足，暂时无法继续索引。';
-  if (code === 'INDEX_CAPACITY_EXCEEDED') return '当前并行索引较多，请稍后重试。';
-  if (code === 'INDEX_BUDGET_EXHAUSTED') return '索引预算不足，无法继续；提高预算后可继续。';
-  if (code === 'INDEX_RUNNING') return '索引已在运行，正在刷新进度。';
-  if (code === 'INDEX_STOPPING') return '正在停止当前批次，请稍后继续索引。';
-  if (code === 'COURSE_CONTENT_CHANGING') return '课程资料正在变更，请稍后再试。';
-  if (code === 'UPLOAD_SESSION_EXPIRED' || status === 410) return '上传会话已失效，请重新上传。';
-  if (status === 429) return '当前并行索引较多，请稍后重试。';
+  if (code === 'QUOTA_EXCEEDED') return tr('今日额度不足，暂时无法继续索引。', 'Daily quota exhausted; cannot continue indexing.');
+  if (code === 'INDEX_CAPACITY_EXCEEDED') return tr('当前并行索引较多，请稍后重试。', 'Indexing queue is busy; please try again shortly.');
+  if (code === 'INDEX_BUDGET_EXHAUSTED') return tr('索引预算不足，无法继续；提高预算后可继续。', 'Indexing budget exhausted.');
+  if (code === 'INDEX_RUNNING') return tr('索引已在运行，正在刷新进度。', 'Indexing is already running; refreshing progress.');
+  if (code === 'INDEX_STOPPING') return tr('正在停止当前批次，请稍后继续索引。', 'Stopping current batch; please wait before resuming.');
+  if (code === 'COURSE_CONTENT_CHANGING') return tr('课程资料正在变更，请稍后再试。', 'Course materials are being updated; please wait.');
+  if (code === 'UPLOAD_SESSION_EXPIRED' || status === 410) return tr('上传会话已失效，请重新上传。', 'Upload session expired; please upload again.');
+  if (status === 429) return tr('当前并行索引较多，请稍后重试。', 'Indexing queue is busy; please try again shortly.');
   return '';
 }
 

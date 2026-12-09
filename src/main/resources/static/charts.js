@@ -1,4 +1,5 @@
 import { h } from './components/feedback.js';
+import { tr } from './i18n.js';
 import { formatNumber } from './model.js';
 
 export function niceMax(values) {
@@ -76,10 +77,10 @@ export function chartTable(items, options = {}) {
     h('table', {}, [
       h('thead', {}, [
         h('tr', {}, [
-          h('th', { text: options.labelHeader || '分组' }),
-          h('th', { text: '输入 tokens' }),
-          h('th', { text: '输出 tokens' }),
-          h('th', { text: '调用次数' })
+          h('th', { text: options.labelHeader || tr('分组', 'Group') }),
+          h('th', { text: tr('输入 tokens', 'Prompt Tokens') }),
+          h('th', { text: tr('输出 tokens', 'Completion Tokens') }),
+          h('th', { text: tr('调用次数', 'Calls') })
         ])
       ]),
       h('tbody', {}, data.map(item => h('tr', {}, [

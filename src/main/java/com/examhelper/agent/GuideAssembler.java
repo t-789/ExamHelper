@@ -9,6 +9,7 @@ import com.examhelper.model.Models.SectionRow;
 import com.examhelper.model.Models.TaskRow;
 import com.examhelper.practice.PracticeRepository;
 import com.examhelper.store.Db;
+import com.examhelper.util.Json;
 import org.springframework.beans.factory.annotation.Autowired;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,6 +30,8 @@ import org.springframework.stereotype.Component;
 public class GuideAssembler {
 
     private static final Pattern CITATION = Pattern.compile("\\[S(\\d+)]");
+    private static final Pattern H2 = Pattern.compile("(?is)<h2[^>]*>(.*?)</h2>");
+    private static final Pattern HTML_TAG = Pattern.compile("(?is)<[^>]+>");
 
     private final Db db;
 
@@ -41,6 +44,14 @@ public class GuideAssembler {
 
     public String assemble(Course course, TaskRow task, List<SectionRow> sections,
                            Map<String, DocumentRow> docs, List<PlanChapter> plan) {
+        return assemble(course, task, sections, docs, plan, detectLanguage(task));
+    }
+
+    public String assemble(Course course, TaskRow task, List<SectionRow> sections,
+                           Map<String, DocumentRow> docs, List<PlanChapter> plan,
+                           String language) {
+        boolean english = "en".equalsIgnoreCase(language);
+        boolean humanities = course != null && "HUMANITIES".equalsIgnoreCase(course.type());
         Map<String, PlanChapter> planByChapter = new LinkedHashMap<>();
         for (PlanChapter pc : plan) {
             planByChapter.put(pc.chapter(), pc);
@@ -57,34 +68,82 @@ public class GuideAssembler {
             PlanChapter pc = planByChapter.get(section.chapter());
             CitationMap citations = pc == null
                     ? CitationMap.ofMap(Map.of()) : CitationMap.ofMap(pc.citations());
-            String html = renderCitations(section.html(), citations, docs, cited);
+            String html = renderCitations(section.html(), citations, docs, cited, english);
+            String tocLabel = english
+                    ? extractHeadingTitle(section.html(), section.chapter())
+                    : section.chapter();
             toc.append("<li><a href=\"#sec-").append(index).append("\">")
-                    .append(esc(section.chapter())).append("</a></li>");
+                    .append(esc(tocLabel)).append("</a></li>");
             body.append("<section class=\"section\" id=\"sec-").append(index).append("\">");
             body.append(html);
             List<PracticeRepository.Delivered> chapterPractices = allPractices.stream()
                     .filter(item -> section.chapter().equals(item.chapterKey())).toList();
-            body.append(renderPractices(chapterPractices, cited, citedUnits));
+            body.append(renderPractices(chapterPractices, cited, citedUnits, english, humanities));
             body.append("</section>\n");
             index++;
         }
 
         String sourceIndex = buildSourceIndex(cited, docs,
-                db.chunkKnowledgePointsByCourse(course.id())) + buildPracticeIndex(citedUnits);
-        String materialNotes = buildMaterialNotes(docs);
+                db.chunkKnowledgePointsByCourse(course.id()), english)
+                + buildPracticeIndex(citedUnits, english);
+        String materialNotes = buildMaterialNotes(docs, english);
         int fileCount = (int) docs.values().stream()
                 .filter(d -> "OK".equals(d.status())).count();
+        int lowTextCount = (int) docs.values().stream()
+                .filter(d -> "LOW_TEXT".equals(d.status()) || "ERROR".equals(d.status())).count();
+        int skippedCount = (int) docs.values().stream()
+                .filter(d -> "SKIPPED".equals(d.status())).count();
+        String transparencyCard = buildTransparencySummary(
+                sections.size(), fileCount, cited.size(), lowTextCount, skippedCount,
+                allPractices, english, humanities);
+
+        String titleSuffix = english ? "Study Guide" : "期末复习指南";
+        String meta = english
+                ? sections.size() + " chapter(s) · " + fileCount + " source file(s) · "
+                + cited.size() + " grounded citation(s)"
+                : "覆盖 " + sections.size() + " 章 · " + fileCount
+                + " 份资料 · " + cited.size() + " 处原文出处";
 
         String page = PAGE
-                .replace("{{TITLE}}", esc(course.name() + " · 期末复习指南"))
-                .replace("{{COURSE}}", esc(course.name()))
+                .replace("{{LANG}}", english ? "en" : "zh-CN")
+                .replace("{{TITLE}}", esc(course.name() + " · " + titleSuffix))
+                .replace("{{HEADING}}", esc(course.name() + " · " + titleSuffix))
                 .replace("{{REQUEST}}", esc(task.request() == null ? "" : task.request()))
-                .replace("{{META}}", "覆盖 " + sections.size() + " 章 · " + fileCount
-                        + " 份资料 · " + cited.size() + " 处原文出处")
+                .replace("{{META}}", meta)
+                .replace("{{SEARCH_PLACEHOLDER}}", english
+                        ? "Search concepts, arguments, keywords…" : "搜索知识点、关键词…")
+                .replace("{{SEARCH_ARIA}}", english ? "Search" : "搜索")
+                .replace("{{FILTER_ARIA}}", english ? "Filter by priority" : "优先级筛选")
+                .replace("{{FILTER_ALL}}", english ? "All" : "全部")
+                .replace("{{FILTER_MUST}}", english ? "Core" : "必会")
+                .replace("{{FILTER_OFTEN}}", english ? "High-Freq" : "常考")
+                .replace("{{FILTER_KNOW}}", english ? "Context" : "了解")
+                .replace("{{FILTER_LOOKUP}}", english ? "Ref" : "查表定位")
+                .replace("{{MODE_ARIA}}", english ? "Study modes" : "复习模式")
+                .replace("{{UNMASTERED_BTN}}", english ? "Unmastered Only" : "只看未掌握")
+                .replace("{{SELF_TEST_BTN}}", english ? "Active Recall Mode" : "自测模式")
+                .replace("{{TOC_TITLE}}", english ? "Contents" : "目录")
                 .replace("{{TOC}}", toc.toString())
+                .replace("{{TOC_SOURCES}}", english ? "Source Index" : "出处索引")
+                .replace("{{TOC_NOTES}}", english ? "Material Notes" : "资料说明")
+                .replace("{{TRANSPARENCY}}", transparencyCard)
                 .replace("{{BODY}}", body.toString())
+                .replace("{{SOURCES_TITLE}}", english ? "Source Index" : "出处索引")
+                .replace("{{SOURCES_LEAD}}", english
+                        ? "Click any citation tag in the text to inspect the original passage in a drawer, or expand entries below."
+                        : "点击正文中的出处标签可弹窗核对原文；展开下方条目亦可查看该页抽取到的原文。")
                 .replace("{{SOURCES}}", sourceIndex)
-                .replace("{{MATERIAL_NOTES}}", materialNotes);
+                .replace("{{NOTES_TITLE}}", english ? "Material & Integrity Notes" : "资料说明")
+                .replace("{{NOTES_LEAD}}", english
+                        ? "Every key claim in this guide is bound to a source slot. Please verify unreferenced details against your instructor's original slides or readings."
+                        : "本指南的每个知识点均标注了原文出处；未标注出处的内容请以课件原文为准。")
+                .replace("{{MATERIAL_NOTES}}", materialNotes)
+                .replace("{{BACK_LAST}}", english ? "Back to Position" : "返回上次位置")
+                .replace("{{BACK_TOP}}", english ? "Back to Top" : "回到顶部")
+                .replace("{{DRAWER_TITLE}}", english ? "Source Passage" : "原文出处")
+                .replace("{{DRAWER_CLOSE}}", english ? "Close" : "关闭")
+                .replace("{{DRAWER_JUMP}}", english ? "Jump to Source Index →" : "定位到底部出处索引 →")
+                .replace("{{JS_I18N}}", jsI18nJson(english));
         if (page.contains("\\(") || page.contains("\\[") || page.contains("$")) {
             String mathJax = mathJaxSource();
             if (!mathJax.isBlank()) {
@@ -93,6 +152,124 @@ public class GuideAssembler {
             }
         }
         return page;
+    }
+
+    static String extractHeadingTitle(String html, String fallback) {
+        if (html != null && !html.isBlank()) {
+            Matcher m = H2.matcher(html);
+            if (m.find()) {
+                String plain = HTML_TAG.matcher(m.group(1)).replaceAll("")
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                        .replaceAll("\\s+", " ")
+                        .strip();
+                if (!plain.isEmpty()) {
+                    return plain;
+                }
+            }
+        }
+        return fallback == null ? "" : fallback;
+    }
+
+    static String detectLanguage(TaskRow task) {
+        if (task == null || task.scopeJson() == null || task.scopeJson().isBlank()) {
+            return "zh";
+        }
+        try {
+            var root = Json.MAPPER.readTree(task.scopeJson());
+            String lang = root.path("language").asText("zh");
+            return "en".equalsIgnoreCase(lang) ? "en" : "zh";
+        } catch (Exception ignored) {
+            return "zh";
+        }
+    }
+
+    private static String jsI18nJson(boolean english) {
+        if (english) {
+            return "{\"masteredPrefix\":\"Mastered \",\"done\":\"✓ Mastered\",\"todo\":\"To Review\","
+                    + "\"selfTestHint\":\"Active Recall: click card to reveal key points\","
+                    + "\"unknownFile\":\"Unknown File\",\"unknownLoc\":\"Unknown location\","
+                    + "\"practiceTitle\":\"Question Bank Source\",\"sourceTitle\":\"Source Passage\","
+                    + "\"file\":\"File\",\"location\":\"Location\",\"summary\":\"Page Summary\","
+                    + "\"practiceRaw\":\"Full Question Excerpt\",\"sourceRaw\":\"Extracted Passage\","
+                    + "\"noRaw\":\"No extractable source text available.\"}";
+        }
+        return "{\"masteredPrefix\":\"已掌握 \",\"done\":\"✓ 已掌握\",\"todo\":\"待复习\","
+                + "\"selfTestHint\":\"自测模式：点击卡片显示要点内容\","
+                + "\"unknownFile\":\"未知文件\",\"unknownLoc\":\"位置未知\","
+                + "\"practiceTitle\":\"题库原文出处\",\"sourceTitle\":\"原文出处\","
+                + "\"file\":\"文件\",\"location\":\"位置\",\"summary\":\"本页摘要\","
+                + "\"practiceRaw\":\"完整题目原文\",\"sourceRaw\":\"原文片段\","
+                + "\"noRaw\":\"该出处没有可展示的原文。\"}";
+    }
+
+    private String buildTransparencySummary(int chapters, int okFiles, int citations,
+                                            int lowTextFiles, int skippedFiles,
+                                            List<PracticeRepository.Delivered> practices,
+                                            boolean english, boolean humanities) {
+        long modelDerivedCount = practices == null ? 0 : practices.stream()
+                .filter(p -> p.practice() != null
+                        && p.practice().answerOrigin()
+                        == com.examhelper.model.DomainEnums.AnswerOrigin.MODEL_DERIVED)
+                .count();
+        StringBuilder sb = new StringBuilder("<section class=\"transparency-card\" id=\"transparency\">");
+        if (english) {
+            sb.append("<h2>AI Transparency &amp; Academic Integrity Summary</h2>")
+                    .append("<div class=\"transparency-grid\">")
+                    .append("<div class=\"t-stat\"><strong>").append(citations)
+                    .append("</strong><span>Grounded Source Citations</span></div>")
+                    .append("<div class=\"t-stat\"><strong>").append(okFiles)
+                    .append("</strong><span>Parsed Course Files</span></div>")
+                    .append("<div class=\"t-stat\"><strong>").append(lowTextFiles + skippedFiles)
+                    .append("</strong><span>Low-Text / Skipped Files</span></div>")
+                    .append("</div><ul>")
+                    .append("<li><strong>Verifiability:</strong> Claims are linked to exact course slides/pages via clickable source tags. Verify critical details against the original reading.</li>")
+                    .append("<li><strong>Academic Integrity:</strong> Designed for active recall and self-study—not for ghostwriting essays or assignments.");
+            if (modelDerivedCount > 0) {
+                sb.append(" Includes ").append(modelDerivedCount)
+                        .append(humanities
+                                ? " model-generated discussion point(s) (not instructor-verified)."
+                                : " model-derived solution(s) (not instructor-verified).");
+            }
+            sb.append("</li>")
+                    .append("<li><strong>Coverage &amp; Privacy:</strong> Materials are stored locally for personal study only.");
+            if (lowTextFiles > 0 || skippedFiles > 0) {
+                sb.append(" <strong>Notice:</strong> ").append(lowTextFiles)
+                        .append(" low-text/error file(s) and ").append(skippedFiles)
+                        .append(" skipped file(s) could not be fully parsed—see <a href=\"#notes\">Material Notes</a>.");
+            } else {
+                sb.append(" All uploaded files were parsed cleanly.");
+            }
+            sb.append("</li></ul></section>");
+        } else {
+            sb.append("<h2>AI 透明性与学术诚信说明</h2>")
+                    .append("<div class=\"transparency-grid\">")
+                    .append("<div class=\"t-stat\"><strong>").append(citations)
+                    .append("</strong><span>可核验原文出处</span></div>")
+                    .append("<div class=\"t-stat\"><strong>").append(okFiles)
+                    .append("</strong><span>已解析课程资料</span></div>")
+                    .append("<div class=\"t-stat\"><strong>").append(lowTextFiles + skippedFiles)
+                    .append("</strong><span>低文本 / 已跳过文件</span></div>")
+                    .append("</div><ul>")
+                    .append("<li><strong>可核验溯源：</strong>核心结论均绑定至课件原页码/张号，点击标签可弹出原文抽屉核对。</li>")
+                    .append("<li><strong>学术诚信边界：</strong>本工具用于辅助主动复习与自测，不替代阅读与独立思考。");
+            if (modelDerivedCount > 0) {
+                sb.append("其中含 ").append(modelDerivedCount).append(" 条模型推导解析（未经教师核验）。");
+            }
+            sb.append("</li>")
+                    .append("<li><strong>解析盲区与隐私：</strong>资料仅在本地私有存储，不进入公共模型训练。");
+            if (lowTextFiles > 0 || skippedFiles > 0) {
+                sb.append("当前有 ").append(lowTextFiles).append(" 份低文本/失败文件、")
+                        .append(skippedFiles).append(" 份已跳过文件，详情见底部<a href=\"#notes\">资料说明</a>。");
+            } else {
+                sb.append("本次全部课程资料均已完整解析。");
+            }
+            sb.append("</li></ul></section>");
+        }
+        return sb.toString();
     }
 
     private static final String MATHJAX_CONFIG = """
@@ -122,7 +299,8 @@ public class GuideAssembler {
 
     /** 槽位由 CitationMap 显式解析，重排/丢块/重试都不会错位；未映射显示"来源缺失"。 */
     private String renderCitations(String html, CitationMap citations,
-                                   Map<String, DocumentRow> docs, Map<String, ChunkRow> cited) {
+                                   Map<String, DocumentRow> docs, Map<String, ChunkRow> cited,
+                                   boolean english) {
         Matcher m = CITATION.matcher(html == null ? "" : html);
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
@@ -131,12 +309,15 @@ public class GuideAssembler {
             ChunkRow chunk = chunkId == null ? null : db.getChunk(chunkId);
             if (chunk == null) {
                 m.appendReplacement(sb, Matcher.quoteReplacement(
-                        "<span class=\"missing-src\">来源缺失</span>"));
+                        "<span class=\"missing-src\">"
+                                + (english ? "Source Missing" : "来源缺失") + "</span>"));
                 continue;
             }
             DocumentRow doc = docs.get(chunk.documentId());
             cited.putIfAbsent(chunk.id(), chunk);
-            String label = "《" + shortName(doc) + "》第 " + loc(chunk) + " " + unit(chunk);
+            String label = english
+                    ? shortName(doc, true) + " · " + unit(chunk, true) + " " + loc(chunk)
+                    : "《" + shortName(doc, false) + "》第 " + loc(chunk) + " " + unit(chunk, false);
             String anchor = "<a class=\"src\" href=\"#src-" + chunk.id() + "\">" + esc(label) + "</a>";
             m.appendReplacement(sb, Matcher.quoteReplacement(anchor));
         }
@@ -145,9 +326,11 @@ public class GuideAssembler {
     }
 
     private String buildSourceIndex(Map<String, ChunkRow> cited, Map<String, DocumentRow> docs,
-                                    Map<String, List<String>> kpByChunk) {
+                                    Map<String, List<String>> kpByChunk, boolean english) {
         if (cited.isEmpty()) {
-            return "<p class=\"muted\">本章程未产生可索引的出处。</p>";
+            return "<p class=\"muted\">"
+                    + (english ? "No indexable source citations in this guide." : "本章程未产生可索引的出处。")
+                    + "</p>";
         }
         List<ChunkRow> sorted = new ArrayList<>(cited.values());
         sorted.sort(Comparator.comparing((ChunkRow c) -> {
@@ -156,7 +339,10 @@ public class GuideAssembler {
         }).thenComparingInt(ChunkRow::locStart));
         StringBuilder sb = new StringBuilder();
         sb.append("<table class=\"source-table\"><thead><tr>")
-                .append("<th>出处</th><th>位置</th><th>内容摘要与原文</th></tr></thead><tbody>");
+                .append(english
+                        ? "<th>Source File</th><th>Location</th><th>Summary &amp; Extracted Passage</th>"
+                        : "<th>出处</th><th>位置</th><th>内容摘要与原文</th>")
+                .append("</tr></thead><tbody>");
         for (ChunkRow c : sorted) {
             DocumentRow d = docs.get(c.documentId());
             String summary = trim(c.summary(), 180);
@@ -165,10 +351,13 @@ public class GuideAssembler {
             com.examhelper.ingest.CitationTextCleaner.Cleaned cleaned =
                     com.examhelper.ingest.CitationTextCleaner.formatForDisplay(c.text());
             sb.append("<tr id=\"src-").append(c.id()).append("\"><td>")
-                    .append(esc(d == null ? "未知文件" : d.relPath())).append("</td><td>")
-                    .append(loc(c)).append(" ").append(unit(c)).append("</td><td>")
+                    .append(esc(d == null ? (english ? "Unknown File" : "未知文件") : d.relPath()))
+                    .append("</td><td>")
+                    .append(english ? unit(c, true) + " " + loc(c) : loc(c) + " " + unit(c, false))
+                    .append("</td><td>")
                     .append("<div class=\"source-summary\">")
-                    .append(esc(summary.isBlank() ? "（暂无摘要）" : summary))
+                    .append(esc(summary.isBlank()
+                            ? (english ? "(No summary)" : "（暂无摘要）") : summary))
                     .append("</div>");
             if (!kps.isEmpty()) {
                 sb.append("<div class=\"kp-tags\">");
@@ -184,9 +373,15 @@ public class GuideAssembler {
                 }
                 sb.append("</div>");
             }
-            sb.append("<details><summary>展开原始抽取文本（供核对）</summary>");
+            sb.append("<details><summary>")
+                    .append(english ? "Expand extracted passage (for verification)" : "展开原始抽取文本（供核对）")
+                    .append("</summary>");
             if (cleaned.hasFormulaGap()) {
-                sb.append("<p class=\"note\">提示：本页包含公式或图示，自动抽取文本可能不完整，请对照原课件核对。</p>");
+                sb.append("<p class=\"note\">")
+                        .append(english
+                                ? "Note: This page contains equations or diagrams; extracted text may be incomplete—verify against the original slide."
+                                : "提示：本页包含公式或图示，自动抽取文本可能不完整，请对照原课件核对。")
+                        .append("</p>");
             }
             sb.append("<pre>").append(esc(cleaned.text()))
                     .append("</pre></details></td></tr>");
@@ -197,35 +392,68 @@ public class GuideAssembler {
 
     private String renderPractices(List<PracticeRepository.Delivered> practices,
                                    Map<String, ChunkRow> cited,
-                                   Map<String, com.examhelper.model.Models.QuestionUnit> citedUnits) {
+                                   Map<String, com.examhelper.model.Models.QuestionUnit> citedUnits,
+                                   boolean english, boolean humanities) {
         if (practices == null || practices.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder("<div class=\"practice-block\"><h3>练习题</h3>");
+        String heading = english
+                ? (humanities ? "Case Analysis &amp; Discussion Prompts" : "Practice Questions")
+                : (humanities ? "案例分析与讨论题" : "练习题");
+        StringBuilder sb = new StringBuilder("<div class=\"practice-block\"><h3>")
+                .append(heading).append("</h3>");
         int index = 1;
         for (PracticeRepository.Delivered item : practices) {
             com.examhelper.model.Models.WriterPractice practice = item.practice();
-            String category = practice.sourceKind()
-                    == com.examhelper.model.DomainEnums.PracticeSourceKind.SELF ? "自编"
-                    : (practice.bankCategory() == com.examhelper.model.DomainEnums.BankCategory.EXAM
-                    ? "真题" : "练习");
-            String processing = practice.processing() == null ? ""
-                    : (practice.processing()
-                    == com.examhelper.model.DomainEnums.PracticeProcessing.ORIGINAL
-                    ? "·原题" : "·改编");
+            String category;
+            if (english) {
+                category = practice.sourceKind()
+                        == com.examhelper.model.DomainEnums.PracticeSourceKind.SELF
+                        ? (humanities ? "Grounded Case Prompt" : "Self-Authored")
+                        : (practice.bankCategory() == com.examhelper.model.DomainEnums.BankCategory.EXAM
+                        ? "Past Exam" : "Homework");
+            } else {
+                category = practice.sourceKind()
+                        == com.examhelper.model.DomainEnums.PracticeSourceKind.SELF ? "自编"
+                        : (practice.bankCategory() == com.examhelper.model.DomainEnums.BankCategory.EXAM
+                        ? "真题" : "练习");
+            }
+            String processing = "";
+            if (practice.processing() != null) {
+                boolean orig = practice.processing()
+                        == com.examhelper.model.DomainEnums.PracticeProcessing.ORIGINAL;
+                processing = english ? (orig ? " · Original" : " · Adapted")
+                        : (orig ? "·原题" : "·改编");
+            }
             sb.append("<article class=\"practice\" id=\"practice-").append(esc(item.practiceId()))
                     .append("\"><p class=\"practice-tag\">").append(category).append(processing);
             if (practice.answerOrigin()
                     == com.examhelper.model.DomainEnums.AnswerOrigin.MODEL_DERIVED) {
-                sb.append("·答案为模型推导");
+                sb.append(english
+                        ? " · Model-Derived (Not Instructor-Verified)"
+                        : "·答案为模型推导（未经教师核验）");
             }
             if (item.reused()) {
-                sb.append("·跨章复用，首见「").append(esc(item.firstChapter())).append("」");
+                sb.append(english
+                        ? " · Cross-chapter reuse (first seen in \"" + esc(item.firstChapter()) + "\")"
+                        : "·跨章复用，首见「" + esc(item.firstChapter()) + "」");
             }
+            String summaryText = english
+                    ? (humanities ? "View Key Discussion Points &amp; Reasoning" : "View Answer &amp; Analysis")
+                    : (humanities ? "查看核心论点与论证思路" : "查看答案与解析");
+            String answerLabel = english
+                    ? (humanities ? "Key Discussion Points:" : "Answer:")
+                    : (humanities ? "核心论点：" : "答案：");
+            String analysisLabel = english
+                    ? (humanities ? "Suggested Reasoning:" : "Analysis:")
+                    : (humanities ? "论证思路：" : "解析：");
             sb.append("</p><h4>").append(index++).append(". ").append(esc(practice.stem()))
-                    .append("</h4><details class=\"practice-solution\" open><summary>查看答案与解析</summary>")
-                    .append("<p><strong>答案：</strong>").append(esc(practice.answer()))
-                    .append("</p><p><strong>解析：</strong>").append(esc(practice.analysis()))
+                    .append("</h4><details class=\"practice-solution\" open><summary>")
+                    .append(summaryText).append("</summary>")
+                    .append("<p><strong>").append(answerLabel).append("</strong> ")
+                    .append(esc(practice.answer()))
+                    .append("</p><p><strong>").append(analysisLabel).append("</strong> ")
+                    .append(esc(practice.analysis()))
                     .append("</p></details><p class=\"practice-src\">");
             boolean first = true;
             for (String slot : practice.pSlots()) {
@@ -233,7 +461,8 @@ public class GuideAssembler {
                 com.examhelper.model.Models.QuestionUnit unit =
                         unitId == null ? null : practiceRepository.getUnit(unitId);
                 if (unit == null) {
-                    sb.append("<span class=\"missing-src\">来源缺失</span> ");
+                    sb.append("<span class=\"missing-src\">")
+                            .append(english ? "Source Missing" : "来源缺失").append("</span> ");
                     continue;
                 }
                 citedUnits.putIfAbsent(unit.unitId(), unit);
@@ -242,13 +471,14 @@ public class GuideAssembler {
                 }
                 first = false;
                 sb.append("<a class=\"src\" href=\"#src-p-").append(esc(unit.unitId())).append("\">")
-                        .append(esc(slot)).append(" 题库原文</a>");
+                        .append(esc(slot)).append(english ? " Bank Source" : " 题库原文").append("</a>");
             }
             for (String slot : practice.sSlots()) {
                 String chunkId = practiceRepository.targetId(item.practiceId(), "S", slot);
                 ChunkRow chunk = chunkId == null ? null : db.getChunk(chunkId);
                 if (chunk == null) {
-                    sb.append("<span class=\"missing-src\">来源缺失</span> ");
+                    sb.append("<span class=\"missing-src\">")
+                            .append(english ? "Source Missing" : "来源缺失").append("</span> ");
                 } else {
                     cited.putIfAbsent(chunk.id(), chunk);
                     if (!first) {
@@ -256,11 +486,12 @@ public class GuideAssembler {
                     }
                     first = false;
                     sb.append("<a class=\"src\" href=\"#src-").append(esc(chunk.id())).append("\">")
-                            .append(esc(slot)).append(" 教学原文</a>");
+                            .append(esc(slot)).append(english ? " Course Source" : " 教学原文").append("</a>");
                 }
             }
             if (first) {
-                sb.append("<span class=\"missing-src\">来源缺失</span>");
+                sb.append("<span class=\"missing-src\">")
+                        .append(english ? "Source Missing" : "来源缺失").append("</span>");
             }
             sb.append("</p></article>");
         }
@@ -268,22 +499,25 @@ public class GuideAssembler {
     }
 
     private String buildPracticeIndex(
-            Map<String, com.examhelper.model.Models.QuestionUnit> units) {
+            Map<String, com.examhelper.model.Models.QuestionUnit> units, boolean english) {
         if (units.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder("<h3>题库资料出处</h3>")
-                .append("<table class=\"source-table\"><thead><tr><th>出处</th><th>位置</th>")
-                .append("<th>完整题目原文</th></tr></thead><tbody>");
+        StringBuilder sb = new StringBuilder(english ? "<h3>Question Bank Sources</h3>" : "<h3>题库资料出处</h3>")
+                .append("<table class=\"source-table\"><thead><tr>")
+                .append(english
+                        ? "<th>Source File</th><th>Location</th><th>Full Question Excerpt</th>"
+                        : "<th>出处</th><th>位置</th><th>完整题目原文</th>")
+                .append("</tr></thead><tbody>");
         for (com.examhelper.model.Models.QuestionUnit unit : units.values()) {
             DocumentRow document = db.getDocument(unit.documentId());
             sb.append("<tr id=\"src-p-").append(esc(unit.unitId())).append("\"><td>")
-                    .append(esc(document == null ? "未知文件" : document.relPath()))
+                    .append(esc(document == null ? (english ? "Unknown File" : "未知文件") : document.relPath()))
                     .append("</td><td>");
             int count = 0;
             for (com.examhelper.model.Models.QuestionLocation location : unit.locations()) {
                 if (count++ > 0) {
-                    sb.append("；");
+                    sb.append(english ? "; " : "；");
                 }
                 sb.append(esc(location.locKind())).append(" ").append(location.locStart());
                 if (location.locStart() != location.locEnd()) {
@@ -292,9 +526,15 @@ public class GuideAssembler {
             }
             com.examhelper.ingest.CitationTextCleaner.Cleaned cleaned =
                     com.examhelper.ingest.CitationTextCleaner.formatForDisplay(unit.fullText());
-            sb.append("</td><td><details><summary>展开完整题目原文</summary>");
+            sb.append("</td><td><details><summary>")
+                    .append(english ? "Expand full question excerpt" : "展开完整题目原文")
+                    .append("</summary>");
             if (cleaned.hasFormulaGap()) {
-                sb.append("<p class=\"note\">提示：本题包含公式或图示，自动抽取文本可能不完整，请对照原试卷核对。</p>");
+                sb.append("<p class=\"note\">")
+                        .append(english
+                                ? "Note: This question contains equations or diagrams; verify against the original paper."
+                                : "提示：本题包含公式或图示，自动抽取文本可能不完整，请对照原试卷核对。")
+                        .append("</p>");
             }
             sb.append("<pre>").append(esc(cleaned.text()))
                     .append("</pre></details></td></tr>");
@@ -302,7 +542,7 @@ public class GuideAssembler {
         return sb.append("</tbody></table>").toString();
     }
 
-    private String buildMaterialNotes(Map<String, DocumentRow> docs) {
+    private String buildMaterialNotes(Map<String, DocumentRow> docs, boolean english) {
         List<DocumentRow> skipped = new ArrayList<>();
         List<DocumentRow> lowText = new ArrayList<>();
         for (DocumentRow d : docs.values()) {
@@ -314,31 +554,37 @@ public class GuideAssembler {
         }
         StringBuilder sb = new StringBuilder();
         if (skipped.isEmpty() && lowText.isEmpty()) {
-            return "<p class=\"muted\">全部资料均成功解析。</p>";
+            return "<p class=\"muted\">"
+                    + (english ? "All uploaded course materials were parsed successfully." : "全部资料均成功解析。")
+                    + "</p>";
         }
         if (!lowText.isEmpty()) {
-            sb.append("<h3>未能完整解析的资料</h3><ul>");
+            sb.append(english ? "<h3>Partially Parsed / Low-Text Materials</h3><ul>" : "<h3>未能完整解析的资料</h3><ul>");
             lowText.stream().limit(30).forEach(d -> sb.append("<li>")
-                    .append(esc(d.relPath())).append("：").append(esc(d.skipReason())).append("</li>"));
+                    .append(esc(d.relPath())).append(english ? ": " : "：")
+                    .append(esc(d.skipReason())).append("</li>"));
             sb.append("</ul>");
         }
         if (!skipped.isEmpty()) {
             Map<String, Integer> byReason = new LinkedHashMap<>();
             for (DocumentRow d : skipped) {
-                String reason = d.skipReason() == null ? "未说明" : d.skipReason();
+                String reason = d.skipReason() == null ? (english ? "Unspecified" : "未说明") : d.skipReason();
                 byReason.merge(reason, 1, Integer::sum);
             }
-            sb.append("<h3>已跳过的文件（").append(skipped.size()).append(" 个）</h3><ul>");
+            sb.append(english
+                    ? "<h3>Skipped Files (" + skipped.size() + ")</h3><ul>"
+                    : "<h3>已跳过的文件（" + skipped.size() + " 个）</h3><ul>");
             byReason.forEach((reason, count) -> sb.append("<li>")
-                    .append(esc(reason)).append("：").append(count).append(" 个</li>"));
+                    .append(esc(reason)).append(english ? ": " + count + " file(s)" : "：" + count + " 个")
+                    .append("</li>"));
             sb.append("</ul>");
         }
         return sb.toString();
     }
 
-    private static String shortName(DocumentRow doc) {
+    private static String shortName(DocumentRow doc, boolean english) {
         if (doc == null) {
-            return "未知文件";
+            return english ? "Unknown File" : "未知文件";
         }
         String path = doc.relPath();
         int i = path.lastIndexOf('/');
@@ -352,8 +598,10 @@ public class GuideAssembler {
         return c.locStart() + "-" + c.locEnd();
     }
 
-    private static String unit(ChunkRow c) {
-        return com.examhelper.write.PromptBuilder.locUnit(c.locKind());
+    private static String unit(ChunkRow c, boolean english) {
+        return english
+                ? com.examhelper.write.PromptBuilder.locUnitEn(c.locKind())
+                : com.examhelper.write.PromptBuilder.locUnit(c.locKind());
     }
 
     private static String trim(String s, int max) {
@@ -373,7 +621,7 @@ public class GuideAssembler {
 
     private static final String PAGE = """
             <!doctype html>
-            <html lang="zh-CN">
+            <html lang="{{LANG}}">
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -439,6 +687,25 @@ public class GuideAssembler {
               background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
               padding: 22px 26px; margin-bottom: 24px;
             }
+            .transparency-card {
+              background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 12px;
+              padding: 16px 20px; margin-bottom: 20px; font-size: .9rem;
+            }
+            .transparency-card h2 {
+              margin: 0 0 10px; font-size: 1rem; color: #115e59;
+            }
+            .transparency-grid {
+              display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+              margin-bottom: 10px;
+            }
+            .t-stat {
+              background: #fff; border: 1px solid #ccfbf1; border-radius: 8px;
+              padding: 8px 10px; display: flex; flex-direction: column;
+            }
+            .t-stat strong { font-size: 1.15rem; color: var(--accent); line-height: 1.2; }
+            .t-stat span { font-size: .78rem; color: var(--muted); }
+            .transparency-card ul { margin: 6px 0 0; padding-left: 18px; color: #134e4a; }
+            .transparency-card li { margin: 3px 0; }
             .section h2 { margin: 0 0 4px; font-size: 1.35rem; }
             .chapter-lead { color: var(--muted); font-size: .9rem; margin: 0 0 14px; }
             .topic { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; transition: opacity .15s; }
@@ -616,68 +883,70 @@ public class GuideAssembler {
             <body>
             <header class="top">
               <div class="wrap">
-                <h1>{{COURSE}} · 期末复习指南</h1>
+                <h1>{{HEADING}}</h1>
                 <p class="meta">{{REQUEST}}</p>
                 <p class="scope">{{META}}</p>
                 <div class="tools">
-                  <input id="q" type="search" placeholder="搜索知识点、关键词…" aria-label="搜索">
-                  <div class="filters" role="group" aria-label="优先级筛选">
-                    <button data-priority="all" class="active">全部</button>
-                    <button data-priority="必会">必会</button>
-                    <button data-priority="常考">常考</button>
-                    <button data-priority="了解">了解</button>
-                    <button data-priority="查表定位">查表定位</button>
+                  <input id="q" type="search" placeholder="{{SEARCH_PLACEHOLDER}}" aria-label="{{SEARCH_ARIA}}">
+                  <div class="filters" role="group" aria-label="{{FILTER_ARIA}}">
+                    <button data-priority="all" class="active">{{FILTER_ALL}}</button>
+                    <button data-priority="必会">{{FILTER_MUST}}</button>
+                    <button data-priority="常考">{{FILTER_OFTEN}}</button>
+                    <button data-priority="了解">{{FILTER_KNOW}}</button>
+                    <button data-priority="查表定位">{{FILTER_LOOKUP}}</button>
                   </div>
-                  <div class="filters" role="group" aria-label="复习模式">
-                    <button id="unmastered-only" type="button">只看未掌握</button>
-                    <button id="self-test-toggle" type="button">自测模式</button>
+                  <div class="filters" role="group" aria-label="{{MODE_ARIA}}">
+                    <button id="unmastered-only" type="button">{{UNMASTERED_BTN}}</button>
+                    <button id="self-test-toggle" type="button">{{SELF_TEST_BTN}}</button>
                     <span id="mastery-info" class="muted"></span>
                   </div>
                 </div>
               </div>
             </header>
             <div class="layout">
-              <nav class="toc" aria-label="目录">
-                <h2>目录</h2>
+              <nav class="toc" aria-label="{{TOC_TITLE}}">
+                <h2>{{TOC_TITLE}}</h2>
                 <ol>{{TOC}}</ol>
                 <div class="sub"><ol>
-                  <li><a href="#sources">出处索引</a></li>
-                  <li><a href="#notes">资料说明</a></li>
+                  <li><a href="#sources">{{TOC_SOURCES}}</a></li>
+                  <li><a href="#notes">{{TOC_NOTES}}</a></li>
                 </ol></div>
               </nav>
               <main>
+                {{TRANSPARENCY}}
                 {{BODY}}
                 <section class="section" id="sources">
-                  <h2>出处索引</h2>
-                  <p class="chapter-lead">点击正文中的出处标签可弹窗核对原文；展开下方条目亦可查看该页抽取到的原文。</p>
+                  <h2>{{SOURCES_TITLE}}</h2>
+                  <p class="chapter-lead">{{SOURCES_LEAD}}</p>
                   <div class="table-wrap">{{SOURCES}}</div>
                 </section>
               </main>
             </div>
             <footer class="notes" id="notes">
               <div class="box">
-                <h2>资料说明</h2>
-                <p>本指南的每个知识点均标注了原文出处；未标注出处的内容请以课件原文为准。</p>
+                <h2>{{NOTES_TITLE}}</h2>
+                <p>{{NOTES_LEAD}}</p>
                 {{MATERIAL_NOTES}}
               </div>
             </footer>
             <div class="float-actions">
-              <button id="backlast" type="button" class="hidden">返回上次位置</button>
-              <a id="backtop" href="#top">回到顶部</a>
+              <button id="backlast" type="button" class="hidden">{{BACK_LAST}}</button>
+              <a id="backtop" href="#top">{{BACK_TOP}}</a>
             </div>
             <div id="src-backdrop" class="src-backdrop" aria-hidden="true"></div>
             <aside id="src-drawer" class="src-drawer" role="dialog" aria-modal="true" aria-labelledby="src-drawer-title" aria-hidden="true">
               <div class="src-drawer-head">
-                <h2 id="src-drawer-title">原文出处</h2>
-                <button id="src-drawer-close" type="button" class="src-drawer-close">关闭</button>
+                <h2 id="src-drawer-title">{{DRAWER_TITLE}}</h2>
+                <button id="src-drawer-close" type="button" class="src-drawer-close">{{DRAWER_CLOSE}}</button>
               </div>
               <div id="src-drawer-body" class="src-drawer-body"></div>
               <div class="src-drawer-foot">
-                <button id="src-jump-table" type="button" class="src-jump-btn">定位到底部出处索引 →</button>
+                <button id="src-jump-table" type="button" class="src-jump-btn">{{DRAWER_JUMP}}</button>
               </div>
             </aside>
             <script>
             (function () {
+              var I18N = {{JS_I18N}};
               var q = document.getElementById('q');
               var mainEl = document.querySelector('main');
               var topics = Array.prototype.slice.call(document.querySelectorAll('main .topic'));
@@ -709,7 +978,7 @@ public class GuideAssembler {
                 if (!topics.length) { masteryInfo.textContent = ''; return; }
                 var count = 0;
                 topics.forEach(function (_t, idx) { if (mastered[String(idx)]) count++; });
-                masteryInfo.textContent = '已掌握 ' + count + ' / ' + topics.length;
+                masteryInfo.textContent = I18N.masteredPrefix + count + ' / ' + topics.length;
               }
 
               topics.forEach(function (topic, idx) {
@@ -728,7 +997,7 @@ public class GuideAssembler {
                 function syncTopic() {
                   var done = !!mastered[String(idx)];
                   btn.classList.toggle('done', done);
-                  btn.textContent = done ? '✓ 已掌握' : '待复习';
+                  btn.textContent = done ? I18N.done : I18N.todo;
                   topic.classList.toggle('mastered', done);
                 }
                 btn.addEventListener('click', function (ev) {
@@ -743,7 +1012,7 @@ public class GuideAssembler {
                 head.appendChild(btn);
                 var hint = document.createElement('p');
                 hint.className = 'self-test-hint';
-                hint.textContent = '自测模式：点击卡片显示要点内容';
+                hint.textContent = I18N.selfTestHint;
                 head.insertAdjacentElement('afterend', hint);
                 topic.addEventListener('click', function (ev) {
                   if (!selfTest) return;
@@ -853,20 +1122,20 @@ public class GuideAssembler {
                 if (!srcBody) return;
                 while (srcBody.firstChild) srcBody.removeChild(srcBody.firstChild);
                 var cells = row.querySelectorAll('td');
-                var fileText = cells[0] ? (cells[0].textContent || '').trim() : '未知文件';
-                var locText = cells[1] ? (cells[1].textContent || '').trim() : '位置未知';
+                var fileText = cells[0] ? (cells[0].textContent || '').trim() : I18N.unknownFile;
+                var locText = cells[1] ? (cells[1].textContent || '').trim() : I18N.unknownLoc;
                 if (srcTitle) {
-                  srcTitle.textContent = isPractice ? '题库原文出处' : '原文出处';
+                  srcTitle.textContent = isPractice ? I18N.practiceTitle : I18N.sourceTitle;
                 }
 
                 var meta = document.createElement('dl');
                 meta.className = 'src-meta';
                 var dtFile = document.createElement('dt');
-                dtFile.textContent = '文件';
+                dtFile.textContent = I18N.file;
                 var ddFile = document.createElement('dd');
                 ddFile.textContent = fileText;
                 var dtLoc = document.createElement('dt');
-                dtLoc.textContent = '位置';
+                dtLoc.textContent = I18N.location;
                 var ddLoc = document.createElement('dd');
                 ddLoc.textContent = locText;
                 meta.appendChild(dtFile);
@@ -879,7 +1148,7 @@ public class GuideAssembler {
                 var kpEls = row.querySelectorAll('.kp-tag');
                 if (summaryEl || (kpEls && kpEls.length)) {
                   var hSummary = document.createElement('h3');
-                  hSummary.textContent = '本页摘要';
+                  hSummary.textContent = I18N.summary;
                   srcBody.appendChild(hSummary);
                   if (summaryEl) {
                     var pSummary = document.createElement('p');
@@ -900,7 +1169,7 @@ public class GuideAssembler {
                 }
 
                 var hRaw = document.createElement('h3');
-                hRaw.textContent = isPractice ? '完整题目原文' : '原文片段';
+                hRaw.textContent = isPractice ? I18N.practiceRaw : I18N.sourceRaw;
                 srcBody.appendChild(hRaw);
 
                 var noteEl = row.querySelector('.note');
@@ -914,7 +1183,7 @@ public class GuideAssembler {
                 var preEl = row.querySelector('pre');
                 var pre = document.createElement('pre');
                 pre.className = 'src-pre';
-                pre.textContent = preEl ? (preEl.textContent || '') : '该出处没有可展示的原文。';
+                pre.textContent = preEl ? (preEl.textContent || '') : I18N.noRaw;
                 srcBody.appendChild(pre);
               }
 

@@ -42,6 +42,20 @@ public class LlmReviewer {
             不要输出解释、Markdown 或代码块。
             """;
 
+    private static final String SYSTEM_EN = """
+            You are a quality reviewer for academic study guides. Only flag issues; do not rewrite, expand, or output HTML.
+            Input is one chapter's HTML plus excerpts of its cited source slots (S1..Sn).
+            Check five issue categories:
+            - CITATION_NOT_SUPPORTED: the cited excerpt does not support the claim or contradicts it
+            - FORMULA_MISSING_CONDITION: a formula or criterion lacks applicability conditions or assumptions
+            - ANSWER_QUESTIONABLE: a practice prompt, discussion point, or answer contains a clear factual error
+            - STRUCTURE_WEAK: missing topic structure, broken logic, or superficial filler (if the end notes truncation due to length limit, do NOT treat truncation as incomplete content)
+            - LANGUAGE_MISMATCH: chapter headings or body prose are not written in English (e.g., untranslated Chinese paragraphs)
+            Output ONLY one JSON object: {"findings":[{"rule":"CITATION_NOT_SUPPORTED","slot":"S2","message":"Concise English explanation under 120 chars"}]}
+            Leave slot as empty string if none applies. Output {"findings":[]} if no issues are found.
+            Do not output explanations, Markdown, or code fences.
+            """;
+
     private final LlmClient llm;
 
     public LlmReviewer(LlmClient llm) {
@@ -78,9 +92,20 @@ public class LlmReviewer {
                                       Function<String, DocumentRow> docLookup,
                                       int contextChars, int maxHtmlChars,
                                       Set<String> severeRules) {
-        String system = SYSTEM;
+        return review(userId, taskId, chapter, html, slotToChunk, chunkLookup, docLookup,
+                contextChars, maxHtmlChars, severeRules, "zh");
+    }
+
+    public List<ReviewFinding> review(String userId, String taskId, String chapter, String html,
+                                      Map<String, String> slotToChunk,
+                                      Function<String, ChunkRow> chunkLookup,
+                                      Function<String, DocumentRow> docLookup,
+                                      int contextChars, int maxHtmlChars,
+                                      Set<String> severeRules, String language) {
+        boolean english = "en".equalsIgnoreCase(language);
+        String system = english ? SYSTEM_EN : SYSTEM;
         String user = buildUser(chapter, html, slotToChunk, chunkLookup, docLookup,
-                contextChars, maxHtmlChars);
+                contextChars, maxHtmlChars, english);
         LlmClient.LlmResult result = llm.chat(userId, taskId, AGENT, chapter, "flash",
                 system, user, true);
         return parse(result.content(), severeRules);
@@ -89,18 +114,23 @@ public class LlmReviewer {
     private String buildUser(String chapter, String html, Map<String, String> slotToChunk,
                              Function<String, ChunkRow> chunkLookup,
                              Function<String, DocumentRow> docLookup,
-                             int contextChars, int maxHtmlChars) {
+                             int contextChars, int maxHtmlChars, boolean english) {
         String body = html == null ? "" : html;
         int htmlLimit = maxHtmlChars > 0 ? maxHtmlChars : DEFAULT_MAX_HTML_CHARS;
         if (body.length() > htmlLimit) {
             body = body.substring(0, htmlLimit)
-                    + "\n\n（注意：因长度限制，以上仅为本章前 " + htmlLimit
-                    + " 字符节选，切勿将此截断误判为章节内容不完整）";
+                    + (english
+                    ? "\n\n(Note: Truncated to first " + htmlLimit
+                    + " chars due to length limit; do not flag truncation as incomplete content)"
+                    : "\n\n（注意：因长度限制，以上仅为本章前 " + htmlLimit
+                    + " 字符节选，切勿将此截断误判为章节内容不完整）");
         }
         int limit = Math.max(80, contextChars);
         StringBuilder sb = new StringBuilder();
-        sb.append("本章：").append(chapter).append("\n\n本章正文 HTML：\n").append(body).append("\n");
-        sb.append("\n被引用材料摘录（仅限本章）：\n");
+        sb.append(english ? "Chapter: " : "本章：").append(chapter)
+                .append(english ? "\n\nChapter HTML:\n" : "\n\n本章正文 HTML：\n")
+                .append(body).append("\n");
+        sb.append(english ? "\nCited source excerpts (this chapter only):\n" : "\n被引用材料摘录（仅限本章）：\n");
         Set<String> rendered = new LinkedHashSet<>();
         int totalExcerptChars = 0;
         for (String slot : slotToChunk.keySet()) {
@@ -114,14 +144,20 @@ public class LlmReviewer {
             DocumentRow doc = docLookup.apply(chunk.documentId());
             String text = chunk.text() == null ? "" : chunk.text();
             String excerpt = text.length() > limit ? text.substring(0, limit) + "…" : text;
-            String block = "\n[" + slot + "] 《"
+            String block = english
+                    ? "\n[" + slot + "] " + (doc == null ? "Unknown File" : doc.relPath())
+                    + " · " + PromptBuilder.locUnitEn(chunk.locKind()) + " " + chunk.locStart()
+                    + "\n" + excerpt + "\n"
+                    : "\n[" + slot + "] 《"
                     + (doc == null ? "未知文件" : doc.relPath())
                     + "》第 " + chunk.locStart() + " "
                     + PromptBuilder.locUnit(chunk.locKind()) + "\n"
                     + excerpt + "\n";
             if (totalExcerptChars > 0
                     && totalExcerptChars + block.length() > MAX_TOTAL_EXCERPT_CHARS) {
-                sb.append("\n（其余被引材料摘录因总长度限制省略，仅对以上主要被引片段核对）\n");
+                sb.append(english
+                        ? "\n(Remaining cited excerpts omitted due to length cap; review the primary excerpts above)\n"
+                        : "\n（其余被引材料摘录因总长度限制省略，仅对以上主要被引片段核对）\n");
                 break;
             }
             sb.append(block);

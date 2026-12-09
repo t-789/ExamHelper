@@ -1,4 +1,5 @@
 import { h } from './feedback.js';
+import { tr } from '../i18n.js';
 
 let activeDrawer = null;
 
@@ -11,18 +12,18 @@ export function openDrawer(options = {}) {
   const closeButton = h('button', {
     type: 'button',
     className: 'small drawer-close',
-    text: '关闭',
-    'aria-label': '关闭出处详情',
+    text: tr('关闭', 'Close'),
+    'aria-label': tr('关闭出处详情', 'Close source drawer'),
     onclick: () => closeDrawer()
   });
   const panel = h('aside', {
     className: 'drawer',
     role: 'dialog',
     'aria-modal': 'true',
-    'aria-label': options.title || '详情'
+    'aria-label': options.title || tr('详情', 'Details')
   }, [
     h('div', { className: 'drawer-head' }, [
-      h('h2', { className: 'drawer-title', text: options.title || '详情' }),
+      h('h2', { className: 'drawer-title', text: options.title || tr('详情', 'Details') }),
       closeButton
     ]),
     body

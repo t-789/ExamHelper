@@ -426,11 +426,15 @@ public final class MarkdownMathRenderer {
         escaped.append(escHtml(afterCode.substring(last)));
 
         String s = escaped.toString();
-        // 3. 优先级标签 [必会]/[常考]/[了解]/[查表定位]（不影响 [S1]/[P1]）
+        // 3. 优先级标签（中/英双语，统一映射到 badge must|often|know|lookup，不影响 [S1]/[P1]）
         s = s.replace("[必会]", "<span class=\"badge must\">必会</span>")
                 .replace("[常考]", "<span class=\"badge often\">常考</span>")
                 .replace("[了解]", "<span class=\"badge know\">了解</span>")
-                .replace("[查表定位]", "<span class=\"badge lookup\">查表定位</span>");
+                .replace("[查表定位]", "<span class=\"badge lookup\">查表定位</span>")
+                .replace("[Core]", "<span class=\"badge must\">Core</span>")
+                .replace("[High-Freq]", "<span class=\"badge often\">High-Freq</span>")
+                .replace("[Context]", "<span class=\"badge know\">Context</span>")
+                .replace("[Ref]", "<span class=\"badge lookup\">Ref</span>");
 
         // 4. 加粗与星号斜体（不使用下划线斜体，避免误伤数学/变量下划线）
         s = BOLD.matcher(s).replaceAll("<strong>$1</strong>");

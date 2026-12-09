@@ -1,3 +1,5 @@
+import { tr } from '../i18n.js';
+
 export function h(tag, attributes = {}, children = []) {
   const element = document.createElement(tag);
   Object.entries(attributes || {}).forEach(([key, value]) => {
@@ -43,7 +45,7 @@ export function replaceChildren(host, nodes) {
   return host;
 }
 
-export function showLoading(host, message = '正在加载…') {
+export function showLoading(host, message = tr('正在加载…', 'Loading…')) {
   return replaceChildren(host, h('div', { className: 'state state-loading', role: 'status' }, [
     h('span', { className: 'spinner', 'aria-hidden': 'true' }),
     h('span', { text: message })
@@ -51,7 +53,7 @@ export function showLoading(host, message = '正在加载…') {
 }
 
 export function showEmpty(host, options = {}) {
-  const title = options.title || '暂无内容';
+  const title = options.title || tr('暂无内容', 'Nothing here yet');
   const children = [h('p', { className: 'state-title', text: title })];
   if (options.hint) children.push(h('p', { className: 'muted small', text: options.hint }));
   if (options.actionLabel && typeof options.onAction === 'function') {
@@ -82,8 +84,8 @@ export function showNotice(host, options = {}) {
 }
 
 export function showError(host, error, options = {}) {
-  const title = options.title || '加载失败';
-  const message = (error && error.message) || '发生了未知错误';
+  const title = options.title || tr('加载失败', 'Failed to load');
+  const message = (error && error.message) || tr('发生了未知错误', 'An unexpected error occurred');
   const children = [
     h('strong', { className: 'notice-title', text: title }),
     h('p', { className: 'notice-message', text: message })
@@ -93,7 +95,7 @@ export function showError(host, error, options = {}) {
     children.push(h('button', {
       type: 'button',
       className: 'small',
-      text: options.retryLabel || '重新加载',
+      text: options.retryLabel || tr('重新加载', 'Retry'),
       onclick: options.onRetry
     }));
   }

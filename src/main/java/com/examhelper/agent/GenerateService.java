@@ -414,6 +414,7 @@ public class GenerateService {
         PlanDraft draft = buildDraft(course, request, controls);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("depth", draft.spec().depth());
+        resp.put("language", draft.spec().language());
         resp.put("allChapters", draft.spec().allChapters());
         resp.put("practiceTotal", draft.plan().chapters().stream()
                 .mapToInt(PlanChapter::practiceCount).sum());
@@ -598,11 +599,13 @@ public class GenerateService {
         }
         // 统一深度与逐章 detail 互斥：控件给出深度后，旧的自然语言 detail 不得覆盖它
         Set<Integer> detail = depthProvided ? Set.of() : base.detailIndexes();
+        String language = controls.language() != null && !controls.language().isBlank()
+                ? PlanSpec.normalizeLanguage(controls.language()) : base.language();
         if (controls.practiceTotal() == null) {
             return new PlanSpec(chapters, detail, depth, base.practiceTotal(),
                     base.practicePerChapter(), base.formulaOnly(), base.raw(), base.practiceMode(),
                     base.practiceTarget(), base.practiceMinimum(), base.practiceMaximum(),
-                    base.practicePerChapterScope());
+                    base.practicePerChapterScope(), language);
         }
         int total = controls.practiceTotal();
         if (total < 0) {
@@ -610,11 +613,11 @@ public class GenerateService {
         }
         if (total == 0) {
             return new PlanSpec(chapters, detail, depth, 0, 0, base.formulaOnly(), base.raw(),
-                    PracticeMode.NONE, null, 0L, null, false);
+                    PracticeMode.NONE, null, 0L, null, false, language);
         }
         // 明确题量优先于自然语言中的「只看公式」
         return new PlanSpec(chapters, detail, depth, total, 0, false, base.raw(),
-                PracticeMode.EXACT, (long) total, (long) total, null, false);
+                PracticeMode.EXACT, (long) total, (long) total, null, false, language);
     }
 
     private static String rangeMessage(List<Chapter> chapters) {
@@ -762,6 +765,7 @@ public class GenerateService {
         ObjectNode root = Json.MAPPER.createObjectNode();
         root.put("mode", plan.mode());
         root.put("depth", spec == null ? "standard" : spec.depth());
+        root.put("language", spec == null ? "zh" : spec.language());
         root.put("needPractice", spec != null && spec.needPractice());
         if (globalSkeleton != null && !globalSkeleton.isBlank()) {
             root.put("globalSkeleton", globalSkeleton);
@@ -824,7 +828,8 @@ public class GenerateService {
                         root.path("raw").asText(task.request()), mode,
                         nullableLong(root.path("practiceTarget")), minimum,
                         nullableLong(root.path("practiceMaximum")),
-                        root.path("practicePerChapterScope").asBoolean(false));
+                        root.path("practicePerChapterScope").asBoolean(false),
+                        root.path("language").asText("zh"));
             } catch (Exception ignored) {
                 // 历史任务的 scope_json 不可读时退回自然语言解析
             }
@@ -858,8 +863,39 @@ public class GenerateService {
         if (spec == null) {
             return raw == null ? "" : raw.strip();
         }
-        StringBuilder text = new StringBuilder();
         List<String> names = chapterNames == null ? List.of() : chapterNames;
+        if (spec.isEnglish()) {
+            StringBuilder text = new StringBuilder();
+            if (names.size() > 1) {
+                text.append("This study guide covers ").append(names.size())
+                        .append(" chapters (written chapter-by-chapter; write ONLY the chapter assigned in this call): ")
+                        .append(String.join(", ", names)).append(".\n");
+            } else if (names.size() == 1) {
+                text.append("Generate only this chapter: ").append(names.get(0)).append(".\n");
+            }
+            text.append("Depth: ").append(switch (spec.depth()) {
+                case "brief" -> "Brief";
+                case "deep" -> "Deep";
+                default -> "Standard";
+            }).append(".\n");
+            if (spec.formulaOnly()) {
+                text.append("Focus on formulas/core definitions only.\n");
+            } else if (spec.practiceMode() == PracticeMode.EXACT
+                    && spec.practicePerChapter() > 0) {
+                text.append("Practice items per chapter: ").append(spec.practicePerChapter()).append(".\n");
+            } else if (spec.practiceMode() == PracticeMode.EXACT && spec.practiceTarget() != null) {
+                text.append("Total practice items across selected chapters: ")
+                        .append(spec.practiceTarget()).append(".\n");
+            } else {
+                text.append("No practice items requested.\n");
+            }
+            if (raw != null && !raw.isBlank()) {
+                text.append("Additional user preferences (do not override scope or item count): ")
+                        .append(raw.strip());
+            }
+            return text.toString().strip();
+        }
+        StringBuilder text = new StringBuilder();
         if (names.size() > 1) {
             text.append("整份复习指南共涵盖以下 ").append(names.size())
                     .append(" 章（系统分章独立编写，本次调用仅编写当前指定章）：")
@@ -971,7 +1007,8 @@ public class GenerateService {
                 }
             }
 
-            String globalSkeleton = buildGlobalSkeleton(plan.chapters(), chapterAllChunks, kpByChunk);
+            String globalSkeleton = buildGlobalSkeleton(plan.chapters(), chapterAllChunks, kpByChunk,
+                    spec.isEnglish());
             if (!globalSkeleton.isBlank()) {
                 db.setTaskPlan(taskId, planJson(plan, List.of(), spec, globalSkeleton));
             }
@@ -1017,36 +1054,36 @@ public class GenerateService {
                                     : PracticeRequirement.none();
                             PracticeGenerationService.Pack pack = packsByIndex.get(i);
                             CitationMap citations = CitationMap.ofMap(cp.citations());
-                            String crossMemory = MemoryCompressor.render(memories, 1600);
+                            String crossMemory = MemoryCompressor.render(memories, 1600, spec.isEnglish());
                             String chapterOutline = buildChapterOutline(
                                     chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
-                                    cp.chunkIds(), docs, kpByChunk);
+                                    cp.chunkIds(), docs, kpByChunk, spec.isEnglish());
                             PromptBuilder.Prompt prompt = promptBuilder.build(course, executeRequest,
                                     cp.chapter(), cp.depth() == null ? "standard" : cp.depth(),
                                     requirement, false, chunks, docs, citations, crossMemory,
                                     "LOOKUP".equals(course.type()), pack.materials(), chapterOutline,
-                                    globalSkeleton);
+                                    globalSkeleton, spec.language());
 
                             WriterOutput out = write(ownerId, task, cp.chapter(), prompt, chunks, docs,
-                                    citations, warnings);
+                                    citations, warnings, spec.language());
                             if (out == null) {
                                 stopReasonRef.compareAndSet(null, taskStopCandidate(taskId, ownerId));
                                 break;
                             }
                             out = supplementPracticesIfShort(ownerId, task, cp, requirement, pack,
-                                    prompt, out);
+                                    prompt, out, spec.language());
                             if (out.inputTokens() > 0) {
                                 llmSections.incrementAndGet();
                             }
 
                             List<ReviewFinding> firstFindings = new ArrayList<>(ReviewRules.check(
                                     cp.chapter(), out.html(), cp.citations(),
-                                    db::getChunk, db::getDocument));
+                                    db::getChunk, db::getDocument, spec.language()));
                             firstFindings.addAll(practiceReviewRules.check(cp.chapter(), requirement,
-                                    out.practices(), pack.unitsBySlot(), false));
+                                    out.practices(), pack.unitsBySlot(), false, spec.language()));
                             if (!asyncReview) {
                                 firstFindings.addAll(llmReview(ownerId, taskId, cp.chapter(),
-                                        out.html(), cp.citations()));
+                                        out.html(), cp.citations(), spec.language()));
                             }
                             List<ReviewFindingRow> firstRows = persistFindings(taskId, cp.chapter(),
                                     firstFindings);
@@ -1055,16 +1092,16 @@ public class GenerateService {
                             if (hasFatal(firstFindings) && tryClaimRewrite(rewriteCounter, maxRewrite)) {
                                 db.setTaskRewriteCount(taskId, rewriteCounter.get());
                                 WriterOutput rewrittenOut = rewrite(ownerId, task, cp.chapter(),
-                                        prompt, firstFindings, warnings);
+                                        prompt, firstFindings, warnings, spec.language());
                                 if (rewrittenOut != null) {
                                     out = supplementPracticesIfShort(ownerId, task, cp, requirement,
-                                            pack, prompt, rewrittenOut);
+                                            pack, prompt, rewrittenOut, spec.language());
                                     rewritten = true;
                                     List<ReviewFinding> after = new ArrayList<>(ReviewRules.check(
                                             cp.chapter(), out.html(), cp.citations(),
-                                            db::getChunk, db::getDocument));
+                                            db::getChunk, db::getDocument, spec.language()));
                                     after.addAll(practiceReviewRules.check(cp.chapter(), requirement,
-                                            out.practices(), pack.unitsBySlot(), false));
+                                            out.practices(), pack.unitsBySlot(), false, spec.language()));
                                     resolveDisappeared(firstRows, after);
                                     persistNew(taskId, cp.chapter(), after, firstRows);
                                     long remaining = after.stream().filter(ReviewFinding::fatal).count();
@@ -1090,7 +1127,8 @@ public class GenerateService {
                                 reviewFutures.add(CompletableFuture.runAsync(() -> {
                                     try {
                                         List<ReviewFinding> llmFindings = llmReview(ownerId, taskId,
-                                                chapterName, chapterHtml, chapterCitations);
+                                                chapterName, chapterHtml, chapterCitations,
+                                                spec.language());
                                         synchronized (commitLock) {
                                             persistFindings(taskId, chapterName, llmFindings);
                                         }
@@ -1104,7 +1142,7 @@ public class GenerateService {
                         }
                     }
                 } else {
-                    String baseCrossMemory = MemoryCompressor.render(memories, 1200);
+                    String baseCrossMemory = MemoryCompressor.render(memories, 1200, spec.isEnglish());
                     int poolSize = Math.min(chapterConcurrency, pendingIndices.size());
                     long warmupDeadline = System.currentTimeMillis() + cacheWarmupMs;
                     ExecutorService chapterPool = Executors.newFixedThreadPool(poolSize, r -> {
@@ -1155,35 +1193,39 @@ public class GenerateService {
                                     CitationMap citations = CitationMap.ofMap(cp.citations());
                                     String chapterOutline = buildChapterOutline(
                                             chapterAllChunks.getOrDefault(cp.chapter(), List.of()),
-                                            cp.chunkIds(), docs, kpByChunk);
+                                            cp.chunkIds(), docs, kpByChunk, spec.isEnglish());
                                     PromptBuilder.Prompt prompt = promptBuilder.build(course,
                                             executeRequest, cp.chapter(),
                                             cp.depth() == null ? "standard" : cp.depth(),
                                             requirement, false, chunks, docs, citations,
                                             baseCrossMemory, "LOOKUP".equals(course.type()),
-                                            pack.materials(), chapterOutline, globalSkeleton);
+                                            pack.materials(), chapterOutline, globalSkeleton,
+                                            spec.language());
 
                                     WriterOutput out = write(ownerId, task, cp.chapter(), prompt,
-                                            chunks, docs, citations, warnings);
+                                            chunks, docs, citations, warnings, spec.language());
                                     if (out == null) {
                                         stopReasonRef.compareAndSet(null,
                                                 taskStopCandidate(taskId, ownerId));
                                         return;
                                     }
                                     out = supplementPracticesIfShort(ownerId, task, cp, requirement,
-                                            pack, prompt, out);
+                                            pack, prompt, out, spec.language());
                                     if (out.inputTokens() > 0) {
                                         llmSections.incrementAndGet();
                                     }
 
                                     List<ReviewFinding> firstFindings = new ArrayList<>(
                                             ReviewRules.check(cp.chapter(), out.html(),
-                                                    cp.citations(), db::getChunk, db::getDocument));
+                                                    cp.citations(), db::getChunk, db::getDocument,
+                                                    spec.language()));
                                     firstFindings.addAll(practiceReviewRules.check(cp.chapter(),
-                                            requirement, out.practices(), pack.unitsBySlot(), false));
+                                            requirement, out.practices(), pack.unitsBySlot(), false,
+                                            spec.language()));
                                     if (!asyncReview) {
                                         firstFindings.addAll(llmReview(ownerId, taskId,
-                                                cp.chapter(), out.html(), cp.citations()));
+                                                cp.chapter(), out.html(), cp.citations(),
+                                                spec.language()));
                                     }
 
                                     boolean rewritten = false;
@@ -1199,18 +1241,20 @@ public class GenerateService {
                                                     db.getTaskRewriteCount(taskId), claimedOrder));
                                         }
                                         WriterOutput rewrittenOut = rewrite(ownerId, task,
-                                                cp.chapter(), prompt, firstFindings, warnings);
+                                                cp.chapter(), prompt, firstFindings, warnings,
+                                                spec.language());
                                         if (rewrittenOut != null) {
                                             finalOut = supplementPracticesIfShort(ownerId, task, cp,
-                                                    requirement, pack, prompt, rewrittenOut);
+                                                    requirement, pack, prompt, rewrittenOut,
+                                                    spec.language());
                                             rewritten = true;
                                             afterFindings = new ArrayList<>(ReviewRules.check(
                                                     cp.chapter(), finalOut.html(), cp.citations(),
-                                                    db::getChunk, db::getDocument));
+                                                    db::getChunk, db::getDocument, spec.language()));
                                             afterFindings.addAll(practiceReviewRules.check(
                                                     cp.chapter(), requirement,
                                                     finalOut.practices(), pack.unitsBySlot(),
-                                                    false));
+                                                    false, spec.language()));
                                         }
                                     }
 
@@ -1249,7 +1293,8 @@ public class GenerateService {
                                                 try {
                                                     List<ReviewFinding> llmFindings = llmReview(
                                                             ownerId, taskId, chapterName,
-                                                            chapterHtml, chapterCitations);
+                                                            chapterHtml, chapterCitations,
+                                                            spec.language());
                                                     synchronized (commitLock) {
                                                         persistFindings(taskId, chapterName,
                                                                 llmFindings);
@@ -1449,6 +1494,12 @@ public class GenerateService {
     static String buildChapterOutline(List<ChunkRow> chapterChunks, List<String> selectedChunkIds,
                                       Map<String, DocumentRow> docs,
                                       Map<String, List<String>> kpByChunk) {
+        return buildChapterOutline(chapterChunks, selectedChunkIds, docs, kpByChunk, false);
+    }
+
+    static String buildChapterOutline(List<ChunkRow> chapterChunks, List<String> selectedChunkIds,
+                                      Map<String, DocumentRow> docs,
+                                      Map<String, List<String>> kpByChunk, boolean english) {
         if (chapterChunks == null || chapterChunks.isEmpty()) {
             return "";
         }
@@ -1474,7 +1525,7 @@ public class GenerateService {
         List<String> lines = new ArrayList<>(remaining.size());
         int totalChars = 0;
         for (ChunkRow c : remaining) {
-            String line = formatOutlineLine(c, docs, kpByChunk);
+            String line = formatOutlineLine(c, docs, kpByChunk, english);
             lines.add(line);
             totalChars += line.length() + 1;
         }
@@ -1483,7 +1534,11 @@ public class GenerateService {
             return String.join("\n", lines);
         }
 
-        String footer = "\n（本章共 " + chapterChunks.size() + " 页，已精读 "
+        String footer = english
+                ? "\n(This chapter has " + chapterChunks.size() + " pages total; "
+                + (chapterChunks.size() - remaining.size())
+                + " read in full, remaining summaries sampled by chapter flow)"
+                : "\n（本章共 " + chapterChunks.size() + " 页，已精读 "
                 + (chapterChunks.size() - remaining.size())
                 + " 页，其余摘要已按章节脉络抽样列出）";
         int budget = maxChars - footer.length();
@@ -1550,22 +1605,35 @@ public class GenerateService {
     }
 
     private static String formatOutlineLine(ChunkRow c, Map<String, DocumentRow> docs,
-                                            Map<String, List<String>> kpByChunk) {
+                                            Map<String, List<String>> kpByChunk, boolean english) {
         DocumentRow doc = docs == null ? null : docs.get(c.documentId());
-        String relPath = doc == null || doc.relPath() == null ? "未知文件" : doc.relPath();
+        String relPath = doc == null || doc.relPath() == null
+                ? (english ? "Unknown File" : "未知文件") : doc.relPath();
         int slash = relPath.lastIndexOf('/');
         String shortName = slash >= 0 ? relPath.substring(slash + 1) : relPath;
-        String unit = PromptBuilder.locUnit(c.locKind());
-        String priority = c.priority() == null || c.priority().isBlank() ? "了解" : c.priority();
+        String unit = english ? PromptBuilder.locUnitEn(c.locKind()) : PromptBuilder.locUnit(c.locKind());
+        String rawPriority = c.priority() == null || c.priority().isBlank() ? "了解" : c.priority();
+        String priority = english ? switch (rawPriority) {
+            case "必会" -> "Core";
+            case "常考" -> "High-Freq";
+            case "查表定位" -> "Ref";
+            default -> "Context";
+        } : rawPriority;
         String rawSummary = c.summary() == null ? "" : c.summary().replaceAll("\\s+", " ").strip();
         rawSummary = CITATION.matcher(rawSummary).replaceAll("");
         if (rawSummary.length() > 90) {
             rawSummary = rawSummary.substring(0, 90) + "…";
         }
         StringBuilder line = new StringBuilder();
-        line.append("- 《").append(shortName).append("》第 ").append(c.locStart())
-                .append(" ").append(unit).append(" [").append(priority).append("]：")
-                .append(rawSummary);
+        if (english) {
+            line.append("- ").append(shortName).append(" · ").append(unit).append(" ")
+                    .append(c.locStart()).append(" [").append(priority).append("]: ")
+                    .append(rawSummary);
+        } else {
+            line.append("- 《").append(shortName).append("》第 ").append(c.locStart())
+                    .append(" ").append(unit).append(" [").append(priority).append("]：")
+                    .append(rawSummary);
+        }
         List<String> kps = kpByChunk == null ? List.of() : kpByChunk.getOrDefault(c.id(), List.of());
         if (!kps.isEmpty()) {
             List<String> cleanKps = kps.stream()
@@ -1574,7 +1642,11 @@ public class GenerateService {
                     .limit(4)
                     .toList();
             if (!cleanKps.isEmpty()) {
-                line.append("（关键词：").append(String.join("、", cleanKps)).append("）");
+                if (english) {
+                    line.append(" (keywords: ").append(String.join(", ", cleanKps)).append(")");
+                } else {
+                    line.append("（关键词：").append(String.join("、", cleanKps)).append("）");
+                }
             }
         }
         return line.toString();
@@ -1583,7 +1655,7 @@ public class GenerateService {
     // ---------------- Reviewer ----------------
 
     private List<ReviewFinding> llmReview(String ownerId, String taskId, String chapter, String html,
-                                          Map<String, String> slotToChunk) {
+                                          Map<String, String> slotToChunk, String language) {
         if (!reviewLlmEnabled()) {
             return List.of();
         }
@@ -1592,7 +1664,7 @@ public class GenerateService {
                     ? 24000 : props.review().maxHtmlChars();
             List<ReviewFinding> findings = llmReviewer.review(ownerId, taskId, chapter, html,
                     slotToChunk, db::getChunk, db::getDocument,
-                    props.review().contextChars(), maxHtmlChars, severeRules());
+                    props.review().contextChars(), maxHtmlChars, severeRules(), language);
             db.insertTaskEvent(taskId, "REVIEW", "OK", "LLM_REVIEWED", 0);
             return findings;
         } catch (com.examhelper.llm.ModelLimitException e) {
@@ -1695,12 +1767,13 @@ public class GenerateService {
     private WriterOutput write(String ownerId, TaskRow task, String chapter,
                                PromptBuilder.Prompt prompt, List<ChunkRow> chunks,
                                Map<String, DocumentRow> docs, CitationMap citations,
-                               List<String> warnings) {
+                               List<String> warnings, String language) {
         if (llm.available()) {
-            return writeStructured(ownerId, task, chapter, prompt.system(), prompt.user(), warnings);
+            return writeStructured(ownerId, task, chapter, prompt.system(), prompt.user(), warnings,
+                    language);
         }
         if (testFallback()) {
-            return offline(chapter, chunks, docs, citations);
+            return offline(chapter, chunks, docs, citations, language);
         }
         throw new com.examhelper.llm.LlmUnavailableException("LLM 不可用");
     }
@@ -1710,7 +1783,7 @@ public class GenerateService {
                                                       PracticeRequirement requirement,
                                                       PracticeGenerationService.Pack pack,
                                                       PromptBuilder.Prompt prompt,
-                                                      WriterOutput out) {
+                                                      WriterOutput out, String language) {
         if (out == null || requirement == null || requirement.minimum() <= 0
                 || out.practices().size() >= requirement.minimum()) {
             return out;
@@ -1762,24 +1835,44 @@ public class GenerateService {
             }
         }
 
+        boolean english = "en".equalsIgnoreCase(language);
         StringBuilder instruction = new StringBuilder();
-        instruction.append("\n\n【练习题补齐要求】\n")
-                .append("本章正文已编写完成，本次无需输出 <<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>>，")
-                .append("只输出一个标准 JSON 数组，包含补齐所需的恰好 ").append(missing)
-                .append(" 道非重复练习题（共需 ").append(required).append(" 道，当前已有 ")
-                .append(merged.size()).append(" 道）。\n");
-        if (!existingSummary.isEmpty()) {
-            instruction.append("已交付题目（严禁重复）：\n").append(existingSummary);
-        }
-        if (!unusedPSlots.isEmpty()) {
-            instruction.append("尚未使用的题库候选槽位：").append(String.join("、", unusedPSlots))
-                    .append("（可优先选用并设 sourceKind=\"BANK\"；仍不足部分依据本章 [S1]..[Sn] 自编 SELF 题补齐）。\n");
+        if (english) {
+            instruction.append("\n\n[Practice Supplement Requirement]\n")
+                    .append("The chapter body is complete. Do NOT output <<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>>. ")
+                    .append("Output ONLY a valid JSON array containing exactly ").append(missing)
+                    .append(" additional non-duplicate items in English (total required: ").append(required)
+                    .append(", currently have: ").append(merged.size()).append(").\n");
+            if (!existingSummary.isEmpty()) {
+                instruction.append("Already delivered items (do NOT repeat):\n").append(existingSummary);
+            }
+            if (!unusedPSlots.isEmpty()) {
+                instruction.append("Unused bank candidate slots: ").append(String.join(", ", unusedPSlots))
+                        .append(" (prefer sourceKind=\"BANK\" and translate any non-English stem/answer/analysis into English; supplement any remainder with grounded SELF items from [S1]..[Sn]).\n");
+            } else {
+                instruction.append("No unused P bank slots remain; write all remaining items as grounded SELF items from [S1]..[Sn] ")
+                        .append("(sourceKind=\"SELF\", bankCategory=null, processing=null, answerOrigin=\"MODEL_DERIVED\", pSlots=[], sSlots=[\"S...\"]).\n");
+            }
+            instruction.append("Note: Output ONLY a strict JSON array in English (no untranslated Chinese prose); double-escape any LaTeX backslashes inside JSON strings.");
         } else {
-            instruction.append("当前无可用 P 题库候选，请全部依据本章 [S1]..[Sn] 自编非重复练习题")
-                    .append("（sourceKind=\"SELF\"、bankCategory=null、processing=null、")
-                    .append("answerOrigin=\"MODEL_DERIVED\"、pSlots=[]、sSlots=[\"S...\"]）。\n");
+            instruction.append("\n\n【练习题补齐要求】\n")
+                    .append("本章正文已编写完成，本次无需输出 <<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>>，")
+                    .append("只输出一个标准 JSON 数组，包含补齐所需的恰好 ").append(missing)
+                    .append(" 道非重复练习题（共需 ").append(required).append(" 道，当前已有 ")
+                    .append(merged.size()).append(" 道）。\n");
+            if (!existingSummary.isEmpty()) {
+                instruction.append("已交付题目（严禁重复）：\n").append(existingSummary);
+            }
+            if (!unusedPSlots.isEmpty()) {
+                instruction.append("尚未使用的题库候选槽位：").append(String.join("、", unusedPSlots))
+                        .append("（可优先选用并设 sourceKind=\"BANK\"；仍不足部分依据本章 [S1]..[Sn] 自编 SELF 题补齐）。\n");
+            } else {
+                instruction.append("当前无可用 P 题库候选，请全部依据本章 [S1]..[Sn] 自编非重复练习题")
+                        .append("（sourceKind=\"SELF\"、bankCategory=null、processing=null、")
+                        .append("answerOrigin=\"MODEL_DERIVED\"、pSlots=[]、sSlots=[\"S...\"]）。\n");
+            }
+            instruction.append("注意：只输出标准 JSON 数组，JSON 字符串中的 LaTeX 反斜杠必须双写（例如 \"\\\\(\\\\frac{1}{2}\\\\)\"）。");
         }
-        instruction.append("注意：只输出标准 JSON 数组，JSON 字符串中的 LaTeX 反斜杠必须双写（例如 \"\\\\(\\\\frac{1}{2}\\\\)\"）。");
 
         LlmClient.LlmResult result;
         List<WriterPractice> candidates;
@@ -1999,6 +2092,12 @@ public class GenerateService {
     static String buildGlobalSkeleton(List<PlanChapter> chapters,
                                       Map<String, List<ChunkRow>> chapterAllChunks,
                                       Map<String, List<String>> kpByChunk) {
+        return buildGlobalSkeleton(chapters, chapterAllChunks, kpByChunk, false);
+    }
+
+    static String buildGlobalSkeleton(List<PlanChapter> chapters,
+                                      Map<String, List<ChunkRow>> chapterAllChunks,
+                                      Map<String, List<String>> kpByChunk, boolean english) {
         if (chapters == null || chapters.size() <= 1) {
             return "";
         }
@@ -2038,7 +2137,8 @@ public class GenerateService {
                 }
             }
             String line = "- " + pc.chapter()
-                    + (points.isEmpty() ? "" : "：" + String.join("、", points)) + "\n";
+                    + (points.isEmpty() ? "" : (english ? ": " : "：")
+                    + String.join(english ? ", " : "、", points)) + "\n";
             if (sb.length() + line.length() > maxChars) {
                 break;
             }
@@ -2050,18 +2150,29 @@ public class GenerateService {
     /** 打回只追加"修正要求 + 致命问题清单"，不重发历史或其他章材料。 */
     private WriterOutput rewrite(String ownerId, TaskRow task, String chapter,
                                  PromptBuilder.Prompt prompt, List<ReviewFinding> findings,
-                                 List<String> warnings) {
+                                 List<String> warnings, String language) {
+        boolean english = "en".equalsIgnoreCase(language);
         StringBuilder fix = new StringBuilder();
-        fix.append("\n\n【修正要求】\n上一版存在下列致命问题，必须逐条修正，");
-        fix.append("并保持同样的四段标记结构（<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>）：\n");
+        if (english) {
+            fix.append("\n\n[Revision Required]\nThe previous draft failed these fatal checks. Fix every item below ");
+            fix.append("while preserving the exact 4-section delimiter format (<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>):\n");
+        } else {
+            fix.append("\n\n【修正要求】\n上一版存在下列致命问题，必须逐条修正，");
+            fix.append("并保持同样的四段标记结构（<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>）：\n");
+        }
         for (ReviewFinding f : findings) {
             if (f.fatal()) {
-                fix.append("- ").append(f.rule()).append("：").append(f.message()).append("\n");
+                fix.append("- ").append(f.rule()).append(": ").append(f.message()).append("\n");
             }
+        }
+        if (english) {
+            fix.append("Mandatory reminder: The entire revised output—including the ## chapter title, ")
+                    .append("all headings, prose, tables, <<<MEMORY>>>, and every practice stem/answer/analysis—")
+                    .append("MUST be written 100% in natural academic English (translate all Chinese source excerpts and bank items).\n");
         }
         try {
             return writeStructured(ownerId, task, chapter, prompt.system(), prompt.user() + fix,
-                    warnings);
+                    warnings, language);
         } catch (ModelOutputException | com.examhelper.llm.ModelLimitException e) {
             throw e;
         } catch (Exception e) {
@@ -2076,7 +2187,9 @@ public class GenerateService {
 
     /** 仅输出格式问题允许修正一次；不重复截断/网络失败，不把非法转义宽松解析成损坏公式。 */
     private WriterOutput writeStructured(String ownerId, TaskRow task, String chapter,
-                                          String system, String user, List<String> warnings) {
+                                          String system, String user, List<String> warnings,
+                                          String language) {
+        boolean english = "en".equalsIgnoreCase(language);
         int inputTokens = 0;
         int outputTokens = 0;
         String formatErrorHint = "";
@@ -2084,13 +2197,17 @@ public class GenerateService {
             if (attempt > 0 && taskStopCandidate(task.id(), ownerId) != null) {
                 return null;
             }
-            String correction = attempt == 0 ? "" : """
+            String correction = attempt == 0 ? "" : (english ? """
+
+
+                    [Output Format Repair] The previous output failed parsing (%s). Regenerate the full chapter strictly following the 4-section delimiter protocol (<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>). Do NOT wrap the body in JSON or outer ``` code fences.
+                    """.formatted(formatErrorHint) : """
 
 
                     【输出格式修正】上一次返回的章节格式未通过解析（%s）。请根据本章材料重新输出完整内容，
                     保持原定章节范围与题量，严格使用四段标记（<<<CONTENT>>> / <<<MEMORY>>> / <<<CITATIONS>>> / <<<PRACTICES>>>），
                     不要用 JSON 包裹正文，也不要在最外层套 ``` 代码块；正文公式直接写单反斜杠 \\(...\\) 与 \\[...\\]。
-                    """.formatted(formatErrorHint);
+                    """.formatted(formatErrorHint));
             // Writer 采用分段文本协议，关闭 json_object 模式以彻底避免 LaTeX 反斜杠转义冲突。
             LlmClient.LlmResult result = llm.chat(ownerId, task.id(), "Writer", chapter, "pro",
                     system, user + correction, false);
@@ -2399,11 +2516,16 @@ public class GenerateService {
     }
 
     private WriterOutput offline(String chapter, List<ChunkRow> chunks,
-                                 Map<String, DocumentRow> docs, CitationMap citations) {
+                                 Map<String, DocumentRow> docs, CitationMap citations,
+                                 String language) {
+        boolean english = "en".equalsIgnoreCase(language);
         StringBuilder html = new StringBuilder();
         html.append("<h2>").append(esc(chapter)).append("</h2>");
-        html.append("<p class=\"chapter-lead\">本章依据 ")
-                .append(chunks.size()).append(" 个材料片段整理，标注出处可回溯原文。</p>");
+        html.append("<p class=\"chapter-lead\">")
+                .append(english
+                        ? "Compiled from " + chunks.size() + " grounded source excerpt(s); click citations to verify."
+                        : "本章依据 " + chunks.size() + " 个材料片段整理，标注出处可回溯原文。")
+                .append("</p>");
         List<String> titles = new ArrayList<>();
         List<String> cited = new ArrayList<>();
         for (ChunkRow c : chunks) {
@@ -2423,7 +2545,7 @@ public class GenerateService {
             String priority = c.priority() == null ? "了解" : c.priority();
             html.append("\n<article class=\"topic\" data-priority=\"").append(priority).append("\">");
             html.append("\n<h3>").append(esc(title)).append("</h3>");
-            html.append("\n<p>").append(badge(priority)).append("</p>");
+            html.append("\n<p>").append(badge(priority, english)).append("</p>");
             List<String> points = keyPoints(c.text());
             if (!points.isEmpty()) {
                 html.append("\n<ul>");
@@ -2439,7 +2561,7 @@ public class GenerateService {
             html.append("\n<p class=\"source-line\">[").append(slot).append("]</p>");
             html.append("\n</article>");
         }
-        String memory = chapter + "：" + String.join("；",
+        String memory = chapter + (english ? ": " : "：") + String.join(english ? "; " : "；",
                 titles.subList(0, Math.min(3, titles.size())));
         if (memory.length() > 150) {
             memory = memory.substring(0, 150);
@@ -2447,14 +2569,20 @@ public class GenerateService {
         return new WriterOutput(html.toString(), memory, cited, 0, 0);
     }
 
-    private static String badge(String priority) {
+    private static String badge(String priority, boolean english) {
         String cls = switch (priority) {
             case "必会" -> "must";
             case "常考" -> "often";
             case "查表定位" -> "lookup";
             default -> "know";
         };
-        return "<span class=\"badge " + cls + "\">" + priority + "</span>";
+        String label = english ? switch (priority) {
+            case "必会" -> "Core";
+            case "常考" -> "High-Freq";
+            case "查表定位" -> "Ref";
+            default -> "Context";
+        } : priority;
+        return "<span class=\"badge " + cls + "\">" + label + "</span>";
     }
 
     private static String firstLine(String text) {
@@ -2645,6 +2773,18 @@ public class GenerateService {
             if (block.contains(priority)) {
                 return priority;
             }
+        }
+        if (block.contains("[Core]")) {
+            return "必会";
+        }
+        if (block.contains("[High-Freq]")) {
+            return "常考";
+        }
+        if (block.contains("[Ref]")) {
+            return "查表定位";
+        }
+        if (block.contains("[Context]")) {
+            return "了解";
         }
         return "了解";
     }

@@ -1,7 +1,8 @@
 import { h, replaceChildren, showError, showLoading, toast } from '../../components/feedback.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { friendlyError } from '../../components/errors.js';
-import { COURSE_TYPES, formatNumber, projectImportState, projectIndexState } from '../../model.js';
+import { courseTypeLabel, tr } from '../../i18n.js';
+import { formatNumber, projectImportState, projectIndexState } from '../../model.js';
 import { renderUpload } from './upload.js';
 import { renderDocumentsWithFilters } from './documents.js';
 import { renderIndexing } from './indexing.js';
@@ -12,7 +13,7 @@ import { renderTasks } from './tasks.js';
 export async function renderCourse(ctx) {
   const { host, api, route } = ctx;
   const courseId = route.params.id;
-  showLoading(host, '正在加载课程…');
+  showLoading(host, tr('正在加载课程…', 'Loading course…'));
 
   let payload;
   let indexStatusError = null;
@@ -43,7 +44,7 @@ export async function renderCourse(ctx) {
       flatMap: results[8]
     };
   } catch (error) {
-    const info = friendlyError(error, { title: '课程加载失败' });
+    const info = friendlyError(error, { title: tr('课程加载失败', 'Failed to load course') });
     showError(host, error, {
       title: info.title,
       hint: info.detail || info.message,
@@ -55,9 +56,9 @@ export async function renderCourse(ctx) {
   const courses = Array.isArray(payload.courses) ? payload.courses : [];
   const entry = courses.find(item => item.course && item.course.id === courseId);
   if (!entry) {
-    showError(host, { message: '课程不存在或你没有访问权限。' }, {
-      title: '无法打开课程',
-      retryLabel: '返回首页',
+    showError(host, { message: tr('课程不存在或你没有访问权限。', 'This course does not exist or you do not have access.') }, {
+      title: tr('无法打开课程', 'Cannot Open Course'),
+      retryLabel: tr('返回首页', 'Back to Home'),
       onRetry: () => ctx.navigate('home')
     });
     return;
@@ -66,24 +67,29 @@ export async function renderCourse(ctx) {
   const course = entry.course;
   const reload = () => renderCourse(ctx);
   const deleteButton = h('button', {
-    type: 'button', className: 'small danger', text: '删除课程',
+    type: 'button', className: 'small danger', text: tr('删除课程', 'Delete Course'),
     onclick: async () => {
       if (deleteButton.disabled) return;
       deleteButton.disabled = true;
       try {
         const confirmed = await confirmAction({
-          title: '确认删除课程？',
-          message: `将永久删除“${course.name}”的资料、索引、所有历史任务和指南。已消耗 token 不退还。`,
-          confirmLabel: '删除课程', cancelLabel: '保留课程', danger: true
+          title: tr('确认删除课程？', 'Delete this course?'),
+          message: tr(
+            `将永久删除“${course.name}”的资料、索引、所有历史任务和指南。已消耗 token 不退还。`,
+            `This will permanently delete "${course.name}" along with its files, index, task history, and guides. Consumed tokens will not be refunded.`
+          ),
+          confirmLabel: tr('删除课程', 'Delete Course'),
+          cancelLabel: tr('保留课程', 'Keep Course'),
+          danger: true
         });
         if (!confirmed) return;
         await api.del(`/api/courses/${encodeURIComponent(courseId)}`);
         ctx.store.clearDraft(`generate:${courseId}`);
         ctx.polling.stopAll();
-        toast('课程已删除');
+        toast(tr('课程已删除', 'Course deleted'));
         ctx.navigate('home');
       } catch (error) {
-        toast(friendlyError(error, { title: '删除失败' }).message);
+        toast(friendlyError(error, { title: tr('删除失败', 'Delete failed') }).message);
       } finally { deleteButton.disabled = false; }
     }
   });
@@ -96,18 +102,21 @@ export async function renderCourse(ctx) {
     tasks: h('section', { className: 'card' })
   };
 
-  const statsLine = payload.stats
-    ? `${formatNumber(payload.stats.documents)} 份资料 · ${formatNumber(payload.stats.chunks)} 个片段`
-    : `${formatNumber(entry.documentCount)} 份资料 · ${formatNumber(entry.chunkCount)} 个片段`;
+  const docNum = payload.stats ? payload.stats.documents : entry.documentCount;
+  const chunkNum = payload.stats ? payload.stats.chunks : entry.chunkCount;
+  const statsLine = tr(
+    `${formatNumber(docNum)} 份资料 · ${formatNumber(chunkNum)} 个片段`,
+    `${formatNumber(docNum)} files · ${formatNumber(chunkNum)} chunks`
+  );
 
   replaceChildren(host, [
     h('div', { className: 'page-head' }, [
       h('div', {}, [
         h('div', { className: 'row' }, [
-          h('a', { className: 'small', href: '#/home', text: '← 我的课程' }),
-          h('span', { className: `badge ${String(course.type || '').toLowerCase()}`, text: COURSE_TYPES[course.type] || course.type || '未分类' })
+          h('a', { className: 'small', href: '#/home', text: tr('← 我的课程', '← My Courses') }),
+          h('span', { className: `badge ${String(course.type || '').toLowerCase()}`, text: courseTypeLabel(course.type) })
         ]),
-        h('h1', { text: course.name || '课程' }),
+        h('h1', { text: course.name || tr('课程', 'Course') }),
         h('p', { className: 'muted small', text: statsLine })
       ]),
       deleteButton

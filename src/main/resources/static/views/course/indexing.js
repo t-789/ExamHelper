@@ -1,6 +1,7 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { friendlyError } from '../../components/errors.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
+import { tr } from '../../i18n.js';
 import {
   formatNumber,
   indexActionErrorText,
@@ -34,15 +35,22 @@ function progressBar(percent, indeterminate) {
 }
 
 export function indexButtonLabel(status) {
-  if (status === 'INTERRUPTED' || status === 'PARTIAL') return '继续索引';
-  if (status === 'DONE') return '重新索引';
-  return '建立索引';
+  if (status === 'INTERRUPTED' || status === 'PARTIAL') return tr('继续索引', 'Resume Indexing');
+  if (status === 'DONE') return tr('重新索引', 'Re-Index');
+  return tr('建立索引', 'Build Index');
 }
 
 function partialDetailText(reason) {
-  if (reason === 'QUOTA_EXHAUSTED') return '未索引部分未消耗额度；每日额度重置或管理员调整后可继续索引。';
-  if (reason === 'BUDGET_EXHAUSTED') return '未索引部分未计费；提高预算后可继续索引。';
-  return '已完成片段保留，点击“继续索引”会跳过它们。';
+  if (reason === 'QUOTA_EXHAUSTED') {
+    return tr(
+      '未索引部分未消耗额度；每日额度重置或管理员调整后可继续索引。',
+      'Unindexed chunks used no quota; resume after daily reset.'
+    );
+  }
+  if (reason === 'BUDGET_EXHAUSTED') {
+    return tr('未索引部分未计费；提高预算后可继续索引。', 'Unindexed chunks were not billed; resume once budget increases.');
+  }
+  return tr('已完成片段保留，点击“继续索引”会跳过它们。', 'Completed chunks are preserved and skipped when resuming.');
 }
 
 export function renderIndexing(container, ctx, course, options = {}) {
@@ -69,7 +77,7 @@ export function renderIndexing(container, ctx, course, options = {}) {
 
   function adoptState(raw) {
     const next = projectIndexState(raw);
-    button.textContent = next.running ? '索引中…' : indexButtonLabel(next.status);
+    button.textContent = next.running ? tr('索引中…', 'Indexing…') : indexButtonLabel(next.status);
     state = next;
   }
 
@@ -116,7 +124,10 @@ export function renderIndexing(container, ctx, course, options = {}) {
       }
       children.push(h('p', {
         className: 'muted small',
-        text: '尚未建立索引。建立索引会生成块摘要、优先级与章节地图，并消耗 token。'
+        text: tr(
+          '尚未建立索引。建立索引会生成块摘要、优先级与章节地图，并消耗 token。',
+          'Not indexed yet. Building the index extracts summaries, priorities, and the course knowledge map.'
+        )
       }));
       replaceChildren(statusHost, children);
       return;
@@ -127,7 +138,7 @@ export function renderIndexing(container, ctx, course, options = {}) {
     const shown = state.running ? display.processed() : view.processed;
     if (state.running) {
       button.disabled = true;
-      button.textContent = '索引中…';
+      button.textContent = tr('索引中…', 'Indexing…');
     } else if (!store.isPending(lockKey)) {
       button.disabled = false;
       button.textContent = indexButtonLabel(state.status);
@@ -207,17 +218,20 @@ export function renderIndexing(container, ctx, course, options = {}) {
       }
     } else if (state.status === 'FAILED') {
       children.push(h('div', { className: 'notice notice-error', role: 'alert' }, [
-        h('strong', { text: '索引失败' }),
-        h('p', { className: 'notice-message', text: '请稍后重试或检查 LLM 配置。' })
+        h('strong', { text: tr('索引失败', 'Indexing Failed') }),
+        h('p', { className: 'notice-message', text: tr('请稍后重试或检查 LLM 配置。', 'Please retry later or verify the LLM configuration.') })
       ]));
     } else if (!state.mapCompleteAnomaly && state.snapshotSaved) {
       children.push(h('div', { className: 'notice notice-success', role: 'status' }, [
-        h('strong', { text: '索引完成' }),
+        h('strong', { text: tr('索引完成', 'Indexing Complete') }),
         h('p', {
           className: 'notice-message',
           text: state.mapVersion > 0
-            ? `知识地图版本 v${state.mapVersion} · 已完成 ${formatNumber(view.processed)} 个片段 · ${view.fileText}`
-            : `已生成块索引与知识地图 · ${view.fileText}`
+            ? tr(
+              `知识地图版本 v${state.mapVersion} · 已完成 ${formatNumber(view.processed)} 个片段 · ${view.fileText}`,
+              `Knowledge Map v${state.mapVersion} · ${formatNumber(view.processed)} chunks indexed`
+            )
+            : tr(`已生成块索引与知识地图 · ${view.fileText}`, 'Chunk index and knowledge map ready')
         })
       ]));
     }
@@ -393,8 +407,8 @@ export function renderIndexing(container, ctx, course, options = {}) {
 
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '索引与用量' }),
-      h('span', { className: 'muted small', text: '运行中每 1 秒刷新' })
+      h('h2', { text: tr('索引与用量', 'Course Indexing') }),
+      h('span', { className: 'muted small', text: tr('运行中每 1 秒刷新', 'Auto-refreshes every 1s while running') })
     ]),
     h('div', { className: 'row' }, [button, cancelButton]),
     statusHost

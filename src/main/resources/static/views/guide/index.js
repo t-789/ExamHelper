@@ -1,5 +1,6 @@
 import { h, replaceChildren, showError, showLoading, toast } from '../../components/feedback.js';
 import { friendlyError } from '../../components/errors.js';
+import { priorityLabel, tr } from '../../i18n.js';
 import { formatDateTime, isRunningTaskStatus, projectTaskState } from '../../model.js';
 import { sanitizeGuideHtml } from './sanitize.js';
 import {
@@ -175,22 +176,22 @@ export function typesetGuide(shadow, deps = {}) {
 function guideStatusBadge(state) {
   switch (state.status) {
     case 'DONE':
-      return h('span', { className: 'badge ok', text: '已完成' });
+      return h('span', { className: 'badge ok', text: tr('已完成', 'Completed') });
     case 'PARTIAL':
-      return h('span', { className: 'badge low', text: '部分完成' });
+      return h('span', { className: 'badge low', text: tr('部分完成', 'Partial') });
     case 'FAILED':
-      return h('span', { className: 'badge err', text: '生成失败 · 保留已完成章节' });
+      return h('span', { className: 'badge err', text: tr('生成失败 · 保留已完成章节', 'Failed · Completed Chapters Preserved') });
     case 'RUNNING':
-      return h('span', { className: 'badge run', text: '仍在生成 · 可读已完成章节' });
+      return h('span', { className: 'badge run', text: tr('仍在生成 · 可读已完成章节', 'Generating · Completed Chapters Readable') });
     case 'PENDING':
-      return h('span', { className: 'badge run', text: '等待开始' });
+      return h('span', { className: 'badge run', text: tr('等待开始', 'Queued') });
     default:
-      return h('span', { className: 'badge skip', text: state.label || '未知状态' });
+      return h('span', { className: 'badge skip', text: state.label || tr('未知状态', 'Unknown') });
   }
 }
 
 function courseNameFromTitle(title) {
-  return String(title || '').replace(/\s*·\s*期末复习指南\s*$/, '').trim() || '复习指南';
+  return String(title || '').replace(/\s*·\s*(期末复习指南|Study Guide)\s*$/i, '').trim() || tr('复习指南', 'Study Guide');
 }
 
 function buildShadowContent(container, cleanDoc) {
@@ -202,7 +203,7 @@ function buildShadowContent(container, cleanDoc) {
   if (main) {
     shadow.appendChild(document.importNode(main, true));
   } else {
-    shadow.appendChild(h('p', { className: 'muted', text: '指南正文为空。' }));
+    shadow.appendChild(h('p', { className: 'muted', text: tr('指南正文为空。', 'Study guide body is empty.') }));
   }
   const notes = cleanDoc.querySelector('#notes');
   if (notes) {
@@ -226,7 +227,7 @@ function tocList(model, shadow) {
       h('button', {
         type: 'button',
         className: 'link-button',
-        text: '出处索引',
+        text: tr('出处索引', 'Source Index'),
         onclick: () => focusGuideSection(shadow, 'sources')
       })
     ]));
@@ -235,12 +236,12 @@ function tocList(model, shadow) {
     h('button', {
       type: 'button',
       className: 'link-button',
-      text: '资料说明',
+      text: tr('资料说明', 'Material Notes'),
       onclick: () => focusGuideSection(shadow, 'notes')
     })
   ]));
   return h('div', {}, [
-    h('h2', { text: '目录' }),
+    h('h2', { text: tr('目录', 'Contents') }),
     h('ol', { className: 'guide-toc-list' }, items),
     h('div', { className: 'guide-toc-extra' }, [h('ol', { className: 'guide-toc-list' }, extra)])
   ]);
@@ -249,7 +250,7 @@ function tocList(model, shadow) {
 export async function renderGuide(ctx) {
   const { host, api, route, navigate } = ctx;
   const taskId = route.params.id;
-  showLoading(host, '正在加载指南…');
+  showLoading(host, tr('正在加载指南…', 'Loading study guide…'));
 
   let detail;
   let html;
@@ -259,16 +260,16 @@ export async function renderGuide(ctx) {
     const state = projectTaskState(task.status);
     const hasSections = Array.isArray(detail.sections) && detail.sections.length > 0;
     if (!state.canOpenGuide && !hasSections) {
-      showError(host, { message: `任务当前状态为「${state.label}」，指南尚未生成完成。` }, {
-        title: '指南暂不可用',
-        retryLabel: '返回任务',
+      showError(host, { message: tr(`任务当前状态为「${state.label}」，指南尚未生成完成。`, `Task status is "${state.label}". The study guide is not ready yet.`) }, {
+        title: tr('指南暂不可用', 'Guide Unavailable'),
+        retryLabel: tr('返回任务', 'Back to Task'),
         onRetry: () => navigate('task', { params: { id: taskId } })
       });
       return;
     }
     html = await api.getText(`/api/tasks/${encodeURIComponent(taskId)}/guide`);
   } catch (error) {
-    const info = friendlyError(error, { title: '指南加载失败' });
+    const info = friendlyError(error, { title: tr('指南加载失败', 'Failed to load study guide') });
     showError(host, error, {
       title: info.title,
       hint: info.detail || info.message,
@@ -281,8 +282,8 @@ export async function renderGuide(ctx) {
   try {
     cleanDoc = sanitizeGuideHtml(html);
   } catch (error) {
-    showError(host, { message: '指南内容无法安全解析，已停止展示。' }, {
-      title: '指南解析失败',
+    showError(host, { message: tr('指南内容无法安全解析，已停止展示。', 'Unable to safely parse guide HTML.') }, {
+      title: tr('指南解析失败', 'Guide Parse Failed'),
       onRetry: () => renderGuide(ctx)
     });
     return;
@@ -304,13 +305,15 @@ export async function renderGuide(ctx) {
   const searchInput = h('input', {
     type: 'search',
     id: `guide-search-${taskId}`,
-    placeholder: '搜索知识点、关键词…',
-    'aria-label': '搜索指南内容'
+    placeholder: tr('搜索知识点、关键词…', 'Search concepts, arguments, keywords…'),
+    'aria-label': tr('搜索指南内容', 'Search guide content')
   });
 
   function updateMasteryInfo() {
     const stats = masteryStats(model.topics.length, masteredSet);
-    masteryInfo.textContent = stats.total ? `已掌握 ${stats.mastered} / ${stats.total}` : '';
+    masteryInfo.textContent = stats.total
+      ? tr(`已掌握 ${stats.mastered} / ${stats.total}`, `Mastered ${stats.mastered} / ${stats.total}`)
+      : '';
   }
 
   function applyFilter() {
@@ -322,7 +325,9 @@ export async function renderGuide(ctx) {
     });
     const visible = countVisibleTopics(model.topics, searchInput.value, priority, unmasteredOnly, masteredSet);
     matchInfo.textContent = model.topics.length
-      ? visible === 0 ? '没有匹配的知识点' : `匹配 ${visible} / ${model.topics.length} 个知识点`
+      ? visible === 0
+        ? tr('没有匹配的知识点', 'No matching topics')
+        : tr(`匹配 ${visible} / ${model.topics.length} 个知识点`, `Showing ${visible} / ${model.topics.length} topics`)
       : '';
   }
 
@@ -341,7 +346,7 @@ export async function renderGuide(ctx) {
   const priorityButtons = PRIORITIES.map(label => h('button', {
     type: 'button',
     className: 'small',
-    text: label,
+    text: priorityLabel(label),
     onclick: event => {
       priority = priority === label ? 'all' : label;
       Array.from(event.currentTarget.parentElement.children).forEach(button => {
@@ -354,7 +359,7 @@ export async function renderGuide(ctx) {
   const unmasteredButton = h('button', {
     type: 'button',
     className: 'small',
-    text: '只看未掌握',
+    text: tr('只看未掌握', 'Unmastered Only'),
     onclick: () => {
       unmasteredOnly = !unmasteredOnly;
       unmasteredButton.classList.toggle('active', unmasteredOnly);
@@ -366,13 +371,15 @@ export async function renderGuide(ctx) {
   const selfTestButton = h('button', {
     type: 'button',
     className: 'small',
-    text: '自测模式',
+    text: tr('自测模式', 'Active Recall Mode'),
     onclick: () => {
       selfTest = !selfTest;
       selfTestButton.classList.toggle('active', selfTest);
       selfTestButton.setAttribute('aria-pressed', selfTest ? 'true' : 'false');
       applySelfTestMode(shadow, selfTest);
-      toast(selfTest ? '已开启自测模式，点击知识点或答案查看详情' : '已退出自测模式');
+      toast(selfTest
+        ? tr('已开启自测模式，点击知识点或答案查看详情', 'Active Recall enabled — click any topic card or solution to reveal.')
+        : tr('已退出自测模式', 'Active Recall disabled'));
     }
   });
 
@@ -381,22 +388,22 @@ export async function renderGuide(ctx) {
   const downloadButton = h('button', {
     type: 'button',
     className: 'primary',
-    text: '下载 HTML',
+    text: tr('下载 HTML', 'Download HTML'),
     onclick: () => {
       const fileName = guideFileName(courseNameFromTitle(model.title), task.id, task.status);
-      if (downloadHtml(html, fileName)) toast('已开始下载自包含 HTML');
+      if (downloadHtml(html, fileName)) toast(tr('已开始下载自包含 HTML', 'Downloading standalone HTML guide'));
     }
   });
 
   const pdfButton = h('button', {
     type: 'button',
-    text: '另存为 PDF',
+    text: tr('另存为 PDF', 'Export PDF'),
     onclick: () => {
       const pdfTitle = guideFileName(courseNameFromTitle(model.title), task.id, task.status).replace(/\.html$/i, '');
       if (exportGuidePdf(html, pdfTitle)) {
-        toast('请在弹出窗口中选择“存储为 PDF”');
+        toast(tr('请在弹出窗口中选择“存储为 PDF”', 'Choose "Save as PDF" in the print dialog'));
       } else {
-        toast('当前环境不支持导出 PDF，可下载 HTML 后用浏览器导出', 'error');
+        toast(tr('当前环境不支持导出 PDF，可下载 HTML 后用浏览器导出', 'PDF export is unavailable here; download the HTML file and print from your browser.'), 'error');
       }
     }
   });
@@ -405,12 +412,12 @@ export async function renderGuide(ctx) {
     h('div', { className: 'page-head' }, [
       h('div', {}, [
         h('div', { className: 'row' }, [
-          h('a', { className: 'small', href: `#/tasks/${encodeURIComponent(task.id)}`, text: '← 返回任务' }),
+          h('a', { className: 'small', href: `#/tasks/${encodeURIComponent(task.id)}`, text: tr('← 返回任务', '← Back to Task') }),
           guideStatusBadge(state)
         ]),
         h('h1', { text: model.title }),
         h('p', { className: 'muted small', text: `${model.request || task.request || ''} ${model.scope ? `· ${model.scope}` : ''}` }),
-        h('p', { className: 'muted small', text: `生成于 ${formatDateTime(task.finishedAt || task.createdAt)}` })
+        h('p', { className: 'muted small', text: tr(`生成于 ${formatDateTime(task.finishedAt || task.createdAt)}`, `Generated ${formatDateTime(task.finishedAt || task.createdAt)}`) })
       ]),
       h('div', { className: 'row' }, [downloadButton, pdfButton])
     ])
@@ -419,15 +426,18 @@ export async function renderGuide(ctx) {
   const completed = Array.isArray(detail.sections) ? detail.sections.length : 0;
   if (state.status === 'RUNNING' || state.status === 'PENDING') {
     children.push(h('div', { className: 'notice notice-info', role: 'status' }, [
-      h('strong', { text: `任务仍在生成，当前可读 ${completed} 章` }),
+      h('strong', { text: tr(`任务仍在生成，当前可读 ${completed} 章`, `Still generating — ${completed} chapter(s) ready to read`) }),
       h('p', {
         className: 'notice-message',
-        text: '未完成章节会在生成后出现；这里只包含已完成内容。可刷新本页或返回任务页查看进度。'
+        text: tr(
+          '未完成章节会在生成后出现；这里只包含已完成内容。可刷新本页或返回任务页查看进度。',
+          'Remaining chapters will appear as they finish. Refresh this page or return to the task view for live progress.'
+        )
       }),
       h('button', {
         type: 'button',
         className: 'small',
-        text: '刷新指南',
+        text: tr('刷新指南', 'Refresh Guide'),
         onclick: () => renderGuide(ctx)
       })
     ]));
@@ -436,25 +446,34 @@ export async function renderGuide(ctx) {
   if (state.status === 'PARTIAL') {
     const reason = stopReasonLabel(task.stopReason);
     children.push(h('div', { className: 'notice notice-warn', role: 'status' }, [
-      h('strong', { text: `${partialReasonText(task.stopReason)}，仅包含已生成章节` }),
+      h('strong', { text: tr(`${partialReasonText(task.stopReason)}，仅包含已生成章节`, `${partialReasonText(task.stopReason)} — showing completed chapters only`) }),
       h('p', {
         className: 'notice-message',
-        text: reason === '用户停止'
-          ? '用户已停止生成，未生成章节不包含在本指南中；已生成内容可正常阅读与下载，已消耗 token 仍计入额度。'
+        text: String(task.stopReason || '').toUpperCase() === 'USER_STOPPED'
+          ? tr(
+            '用户已停止生成，未生成章节不包含在本指南中；已生成内容可正常阅读与下载，已消耗 token 仍计入额度。',
+            'Generation was stopped by the user. Completed chapters remain readable and downloadable.'
+          )
           : reason
-            ? `任务因${reason}提前结束；未生成章节不包含在本指南中，已生成内容仍可阅读与下载。`
-            : '未生成章节不包含在本指南中；已生成内容可正常阅读与下载。'
+            ? tr(
+              `任务因${reason}提前结束；未生成章节不包含在本指南中，已生成内容仍可阅读与下载。`,
+              `Task stopped early (${reason}). Completed chapters remain readable and downloadable.`
+            )
+            : tr('未生成章节不包含在本指南中；已生成内容可正常阅读与下载。', 'Completed chapters remain readable and downloadable.')
       }),
-      task.error ? h('p', { className: 'small', text: `原因：${task.error}` }) : null
+      task.error ? h('p', { className: 'small', text: tr(`原因：${task.error}`, `Details: ${task.error}`) }) : null
     ]));
   }
 
   if (state.status === 'FAILED') {
     children.push(h('div', { className: 'notice notice-warn', role: 'status' }, [
-      h('strong', { text: '任务中途失败，仅包含已完成章节' }),
+      h('strong', { text: tr('任务中途失败，仅包含已完成章节', 'Task interrupted — showing completed chapters only') }),
       h('p', {
         className: 'notice-message',
-        text: (task.error || '未完成章节不包含在本指南中') + '；已完成内容仍可阅读与下载。'
+        text: tr(
+          `${task.error || '未完成章节不包含在本指南中'}；已完成内容仍可阅读与下载。`,
+          `${task.error || 'Unfinished chapters are omitted'}; completed chapters remain readable and downloadable.`
+        )
       })
     ]));
   }
@@ -462,11 +481,11 @@ export async function renderGuide(ctx) {
   children.push(h('div', { className: 'guide-toolbar card' }, [
     h('div', { className: 'row' }, [
       h('div', { className: 'grow' }, [searchInput]),
-      h('div', { className: 'filters', role: 'group', 'aria-label': '优先级筛选' }, [
+      h('div', { className: 'filters', role: 'group', 'aria-label': tr('优先级筛选', 'Filter by priority') }, [
         h('button', {
           type: 'button',
           className: 'small active',
-          text: '全部',
+          text: tr('全部', 'All'),
           onclick: event => {
             priority = 'all';
             Array.from(event.currentTarget.parentElement.children).forEach(button => button.classList.remove('active'));
@@ -476,7 +495,7 @@ export async function renderGuide(ctx) {
         }),
         ...priorityButtons
       ]),
-      h('div', { className: 'filters study-filters', role: 'group', 'aria-label': '复习工具' }, [
+      h('div', { className: 'filters study-filters', role: 'group', 'aria-label': tr('复习工具', 'Study tools') }, [
         unmasteredButton,
         selfTestButton
       ]),

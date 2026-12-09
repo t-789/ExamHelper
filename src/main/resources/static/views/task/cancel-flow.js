@@ -1,22 +1,24 @@
+import { tr } from '../../i18n.js';
+
 export function canCancelTask(status) {
   return status === 'PENDING' || status === 'RUNNING';
 }
 
 export function taskCancelLabel(stopping) {
-  return stopping ? '正在取消…' : '取消生成';
+  return stopping ? tr('正在取消…', 'Cancelling…') : tr('取消生成', 'Cancel Generation');
 }
 
 export function stopReasonLabel(reason) {
   const value = String(reason || '').toUpperCase();
-  if (value === 'USER_STOPPED') return '用户停止';
-  if (value === 'QUOTA_EXHAUSTED') return '额度耗尽';
-  if (value === 'BUDGET_EXHAUSTED') return '预算不足';
+  if (value === 'USER_STOPPED') return tr('用户停止', 'Stopped by User');
+  if (value === 'QUOTA_EXHAUSTED') return tr('额度耗尽', 'Quota Exhausted');
+  if (value === 'BUDGET_EXHAUSTED') return tr('预算不足', 'Budget Exhausted');
   return '';
 }
 
 export function partialReasonText(reason) {
   const label = stopReasonLabel(reason);
-  return label ? `部分完成（${label}）` : '部分完成';
+  return label ? tr(`部分完成（${label}）`, `Partial (${label})`) : tr('部分完成', 'Partial');
 }
 /** 刷新后依据后端持久化的 cancelRequested/cancelRequestedAt 重建取消中间态。 */
 export function restoreTaskCancelState(detail, now = Date.now()) {
@@ -36,16 +38,16 @@ export function restoreTaskCancelState(detail, now = Date.now()) {
 export function cancelResponseNotice(response) {
   const control = String(response && response.controlResult || '').toUpperCase();
   const status = String(response && response.status || '').toUpperCase();
-  if (control === 'ALREADY_DONE') return { kind: 'done', message: '任务已完成，无需取消' };
-  if (control === 'ALREADY_PARTIAL') return { kind: 'partial', message: '任务已部分完成，无需重复取消' };
+  if (control === 'ALREADY_DONE') return { kind: 'done', message: tr('任务已完成，无需取消', 'Task is already completed.') };
+  if (control === 'ALREADY_PARTIAL') return { kind: 'partial', message: tr('任务已部分完成，无需重复取消', 'Task is already partially completed.') };
   if (control === 'NOT_RUNNING') {
-    return { kind: 'idle', message: (response && response.message) || '任务未在运行，无需取消' };
+    return { kind: 'idle', message: (response && response.message) || tr('任务未在运行，无需取消', 'Task is not currently running.') };
   }
   if (control === 'ALREADY_REQUESTED') {
-    return { kind: 'requested', message: '停止请求已受理，等待当前章节完成' };
+    return { kind: 'requested', message: tr('停止请求已受理，等待当前章节完成', 'Stop already requested; waiting for current chapter.') };
   }
   if (control === 'ACCEPTED' && status === 'PARTIAL') {
-    return { kind: 'partial', message: (response && response.message) || '排队中的任务已取消' };
+    return { kind: 'partial', message: (response && response.message) || tr('排队中的任务已取消', 'Queued task cancelled.') };
   }
-  return { kind: 'accepted', message: '已受理，将在当前章节完成后停止' };
+  return { kind: 'accepted', message: tr('已受理，将在当前章节完成后停止', 'Stop requested; will stop after the current chapter.') };
 }

@@ -1,13 +1,16 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
 import { friendlyError } from '../../components/errors.js';
+import { getLang, tr } from '../../i18n.js';
 import { indexGateMessage } from '../../model.js';
 
-const DEPTH_OPTIONS = [
-  { value: 'brief', label: '速览（要点速查）' },
-  { value: 'standard', label: '标准（提纲 + 方法）' },
-  { value: 'deep', label: '详解（推导与例题）' }
-];
+function depthOptions() {
+  return [
+    { value: 'brief', label: tr('速览（要点速查）', 'Brief (Key Takeaways)') },
+    { value: 'standard', label: tr('标准（提纲 + 方法）', 'Standard (Outline + Framework)') },
+    { value: 'deep', label: tr('详解（推导与例题）', 'Deep (Full Analysis & Cases)') }
+  ];
+}
 
 export const MAX_PRACTICE_TOTAL = 20;
 export const MAX_SELF_PRACTICE_TOTAL = 5;
@@ -22,22 +25,34 @@ export function computePracticeLimit(courseType, selectedCount, bankCount) {
       max: 0,
       suggested: 0,
       selfMode: false,
-      hint: '开卷查阅课以出处索引和概念定位为主，不配练习题'
+      hint: tr(
+        '开卷查阅课以出处索引和概念定位为主，不配练习题',
+        'Open-book reference courses focus on concept lookup and citations (0 practice items).'
+      )
     };
   }
   if (bank > 0) {
     const max = Math.min(MAX_PRACTICE_TOTAL, bank);
     const suggested = chapters > 0 ? Math.min(max, Math.max(1, chapters * 2)) : 0;
     const hint = bank > MAX_PRACTICE_TOTAL
-      ? `已识别 ${bank} 道去重题库题，单次最多生成 ${max} 道（建议 ${suggested} 道）`
-      : `已识别 ${bank} 道去重题库题，最多可生成 ${max} 道（建议 ${suggested} 道）`;
+      ? tr(
+        `已识别 ${bank} 道去重题库题，单次最多生成 ${max} 道（建议 ${suggested} 道）`,
+        `${bank} deduplicated bank items found; up to ${max} per run (suggested: ${suggested})`
+      )
+      : tr(
+        `已识别 ${bank} 道去重题库题，最多可生成 ${max} 道（建议 ${suggested} 道）`,
+        `${bank} deduplicated bank items found; up to ${max} available (suggested: ${suggested})`
+      );
     return { bankCount: bank, max, suggested, selfMode: false, hint };
   }
   const max = chapters > 0 ? MAX_SELF_PRACTICE_TOTAL : 0;
   const suggested = chapters > 0 ? Math.min(max, chapters * 2) : 0;
   const hint = chapters > 0
-    ? `未检测到题库题目，将依据讲义自编；最多 ${max} 道（建议 ${suggested} 道）`
-    : '未检测到题库题目，请先选择章节';
+    ? tr(
+      `未检测到题库题目，将依据讲义自编；最多 ${max} 道（建议 ${suggested} 道）`,
+      `No question bank found; items will be grounded in lectures (up to ${max}, suggested: ${suggested})`
+    )
+    : tr('未检测到题库题目，请先选择章节', 'No question bank found; select at least one chapter.');
   return { bankCount: 0, max, suggested, selfMode: true, hint };
 }
 
@@ -76,11 +91,16 @@ export function planSummary(chapters, selectedIndexes, practiceTotal) {
   const chosen = list.filter((item, index) => selectedIndexes.has(index));
   const documents = chosen.reduce((sum, item) => sum + Number(item.documents || 0), 0);
   const count = Math.max(0, Number(practiceTotal) || 0);
-  const scope = chosen.length === 0 ? '未选择章节'
-    : chosen.length === list.length ? '全部章节'
-      : chosen.map(item => item.name).join('、');
-  const practice = count > 0 ? `共 ${count} 道练习题` : '不配练习题';
-  return `本次计划：${scope} · ${documents} 份可用资料 · ${practice}`;
+  const scope = chosen.length === 0 ? tr('未选择章节', 'No chapters selected')
+    : chosen.length === list.length ? tr('全部章节', 'All chapters')
+      : chosen.map(item => item.name).join(tr('、', ', '));
+  const practice = count > 0
+    ? tr(`共 ${count} 道练习题`, `${count} practice item(s)`)
+    : tr('不配练习题', 'No practice items');
+  return tr(
+    `本次计划：${scope} · ${documents} 份可用资料 · ${practice}`,
+    `Plan: ${scope} · ${documents} file(s) · ${practice}`
+  );
 }
 
 export function renderGenerate(container, ctx, course, options = {}) {
@@ -91,17 +111,32 @@ export function renderGenerate(container, ctx, course, options = {}) {
   const chapterList = Array.isArray(options.chapters) ? options.chapters : [];
   const documents = Array.isArray(options.documents) ? options.documents : [];
   const selected = new Set(chapterList.map((_, index) => index));
+  const isHumanities = String(course.type || '').toUpperCase() === 'HUMANITIES';
 
   const textarea = h('textarea', {
     id: `generate-request-${courseId}`,
-    placeholder: '可选：补充内容偏好，例如“多讲戴维南定理的适用条件”。范围与题量以上面的选择为准。'
+    placeholder: isHumanities
+      ? tr(
+        '可选：补充内容偏好，例如“重点对比功利主义与义务论在算法公平中的分歧”。范围与题量以上面的选择为准。',
+        'Optional preferences, e.g., "Compare utilitarian vs. deontological views on algorithmic fairness". Scope and item count follow the controls above.'
+      )
+      : tr(
+        '可选：补充内容偏好，例如“多讲戴维南定理的适用条件”。范围与题量以上面的选择为准。',
+        'Optional preferences, e.g., "Highlight applicability conditions and common exam traps". Scope and item count follow the controls above.'
+      )
   });
   textarea.value = store.getDraft(draftKey) || '';
   textarea.addEventListener('input', () => store.setDraft(draftKey, textarea.value));
 
   const depthSelect = h('select', { id: `generate-depth-${courseId}` },
-    DEPTH_OPTIONS.map(option => h('option', { value: option.value, text: option.label })));
+    depthOptions().map(option => h('option', { value: option.value, text: option.label })));
   depthSelect.value = 'standard';
+
+  const languageSelect = h('select', { id: `generate-lang-${courseId}` }, [
+    h('option', { value: 'zh', text: tr('中文（中文指南与出处）', 'Chinese (中文指南)') }),
+    h('option', { value: 'en', text: tr('English（英文指南与出处）', 'English (Study Guide & Citations)') })
+  ]);
+  languageSelect.value = getLang();
 
   const practiceInput = h('input', {
     id: `generate-practice-${courseId}`,
@@ -115,7 +150,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
 
   const errorHost = h('div', { className: 'generate-error', 'aria-live': 'polite' });
   const summary = h('p', { className: 'muted small' });
-  const button = h('button', { type: 'button', className: 'primary', text: '生成复习指南' });
+  const button = h('button', { type: 'button', className: 'primary', text: tr('生成复习指南', 'Generate Study Guide') });
 
   const chapterBoxes = chapterList.map((chapter, index) => {
     const box = h('input', { type: 'checkbox' });
@@ -129,7 +164,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
       h('span', { text: chapter.name }),
       h('span', {
         className: 'muted small',
-        text: ` · ${Number(chapter.documents || 0)} 份资料`
+        text: tr(` · ${Number(chapter.documents || 0)} 份资料`, ` · ${Number(chapter.documents || 0)} file(s)`)
       })
     ]);
   });
@@ -177,12 +212,16 @@ export function renderGenerate(container, ctx, course, options = {}) {
   }
 
   function body() {
-    return {
+    const payload = {
       request: textarea.value.trim(),
       chapterNames: chosenNames(),
       depth: depthSelect.value,
       practiceTotal: practiceTotal()
     };
+    if (languageSelect.value && languageSelect.value !== 'zh') {
+      payload.language = languageSelect.value;
+    }
+    return payload;
   }
 
   function setError(message, tone = 'error') {
@@ -194,7 +233,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
       className: `notice notice-${tone === 'warn' ? 'warn' : 'error'}`,
       role: tone === 'warn' ? 'status' : 'alert'
     }, [
-      h('strong', { text: tone === 'warn' ? '请先修正计划' : '计划校验失败' }),
+      h('strong', { text: tone === 'warn' ? tr('请先修正计划', 'Please Adjust Plan') : tr('计划校验失败', 'Plan Validation Failed') }),
       h('p', { className: 'notice-message', text: message })
     ]));
   }
@@ -211,11 +250,12 @@ export function renderGenerate(container, ctx, course, options = {}) {
     const total = Number(plan.practiceTotal || 0);
     const conflicts = Array.isArray(plan.conflicts) ? plan.conflicts : [];
     const missing = Array.isArray(plan.missing) ? plan.missing : [];
-    let text = `本次计划：${names.length ? names.join('、') : '未选择章节'}`
-      + ` · ${documents} 份可用资料`
-      + ` · ${total > 0 ? `共 ${total} 道练习题` : '不配练习题'}`;
+    let text = tr(
+      `本次计划：${names.length ? names.join('、') : '未选择章节'} · ${documents} 份可用资料 · ${total > 0 ? `共 ${total} 道练习题` : '不配练习题'}`,
+      `Plan: ${names.length ? names.join(', ') : 'No chapters selected'} · ${documents} usable file(s) · ${total > 0 ? `${total} practice item(s)` : 'No practice items'}`
+    );
     if (missing.length) {
-      text += ` · ${missing.length} 份资料不可用`;
+      text += tr(` · ${missing.length} 份资料不可用`, ` · ${missing.length} file(s) unavailable`);
     }
     summary.textContent = text;
     if (conflicts.length) {
@@ -230,7 +270,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
     const limit = syncPracticeControl();
     if (selected.size === 0 || chapterList.length === 0) {
       planned = null;
-      summary.textContent = '请至少选择一个章节';
+      summary.textContent = tr('请至少选择一个章节', 'Please select at least one chapter');
       button.disabled = true;
       return null;
     }
@@ -239,7 +279,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
       previewSeq += 1;
       planned = null;
       previewError = limitMsg;
-      summary.textContent = '题量超出上限';
+      summary.textContent = tr('题量超出上限', 'Practice count exceeds limit');
       setError(limitMsg, 'warn');
       button.disabled = true;
       return null;
@@ -247,7 +287,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
     const seq = ++previewSeq;
     resolving = true;
     button.disabled = true;
-    summary.textContent = '正在核对计划…';
+    summary.textContent = tr('正在核对计划…', 'Validating plan…');
     try {
       const plan = await api.post(`/api/courses/${courseId}/plan/preview`, body());
       if (seq !== previewSeq) return null;
@@ -258,8 +298,8 @@ export function renderGenerate(container, ctx, course, options = {}) {
     } catch (error) {
       if (seq !== previewSeq) return null;
       planned = null;
-      previewError = friendlyError(error, { title: '计划校验失败' }).message;
-      summary.textContent = '计划校验未通过';
+      previewError = friendlyError(error, { title: tr('计划校验失败', 'Plan validation failed') }).message;
+      summary.textContent = tr('计划校验未通过', 'Plan check failed');
       setError(previewError);
       return null;
     } finally {
@@ -300,6 +340,7 @@ export function renderGenerate(container, ctx, course, options = {}) {
 
   practiceInput.addEventListener('input', refresh);
   depthSelect.addEventListener('change', refresh);
+  languageSelect.addEventListener('change', refresh);
   textarea.addEventListener('input', refresh);
 
   async function submit() {
@@ -310,15 +351,15 @@ export function renderGenerate(container, ctx, course, options = {}) {
     const indexState = options.indexState;
     if (indexState && indexState.status !== 'DONE') {
       await confirmAction({
-        title: '请先完成索引',
+        title: tr('请先完成索引', 'Indexing Required'),
         message: indexGateMessage(indexState),
-        confirmLabel: '知道了',
+        confirmLabel: tr('知道了', 'OK'),
         cancelLabel: null
       });
       return;
     }
     if (selected.size === 0) {
-      setError('请至少选择一个章节；章节决定本次生成范围。');
+      setError(tr('请至少选择一个章节；章节决定本次生成范围。', 'Please select at least one chapter.'));
       return;
     }
     const plan = await previewNow();
@@ -329,21 +370,21 @@ export function renderGenerate(container, ctx, course, options = {}) {
     }
     if (!store.acquire(lockKey)) return;
     button.disabled = true;
-    button.textContent = '正在创建任务…';
+    button.textContent = tr('正在创建任务…', 'Creating task…');
     setError('');
     try {
       const task = await api.post(`/api/courses/${courseId}/tasks`, body());
       store.clearDraft(draftKey);
-      toast('任务已创建，正在按章生成');
+      toast(tr('任务已创建，正在按章生成', 'Task created; generating chapter by chapter'));
       if (typeof options.onCreated === 'function') options.onCreated(task);
       else navigate('task', { params: { id: task.id } });
     } catch (error) {
-      const info = friendlyError(error, { title: '生成任务创建失败' });
+      const info = friendlyError(error, { title: tr('生成任务创建失败', 'Failed to create task') });
       setError(info.message);
     } finally {
       store.release(lockKey);
       button.disabled = selected.size === 0;
-      button.textContent = '生成复习指南';
+      button.textContent = tr('生成复习指南', 'Generate Study Guide');
     }
   }
 
@@ -352,26 +393,42 @@ export function renderGenerate(container, ctx, course, options = {}) {
 
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '生成复习资料' })
+      h('h2', { text: tr('生成复习资料', 'Generate Study Guide') })
     ]),
-    h('p', { className: 'muted small', text: '选择章节、内容深度和练习题数量；补充说明可填写内容偏好。' }),
+    h('p', {
+      className: 'muted small',
+      text: tr(
+        '选择章节、内容深度、输出语言和练习题数量；补充说明可填写内容偏好。',
+        'Choose chapters, depth, output language, and practice items; add optional content preferences below.'
+      )
+    }),
     h('div', { className: 'field' }, [
-      h('label', { className: 'small muted', text: '章节（可多选；与执行目录一致，已排除试卷/作业）' }),
+      h('label', { className: 'small muted', text: tr('章节（可多选；与执行目录一致，已排除试卷/作业）', 'Chapters (lecture & reading units)') }),
       chapterList.length
         ? h('div', { className: 'check-list' }, chapterBoxes)
-        : h('p', { className: 'muted small', text: '索引完成后会列出可选章节。' })
+        : h('p', { className: 'muted small', text: tr('索引完成后会列出可选章节。', 'Available chapters will appear after indexing finishes.') })
     ]),
     h('div', { className: 'field' }, [
-      h('label', { className: 'small muted', text: '内容深度' }),
+      h('label', { className: 'small muted', for: `generate-depth-${courseId}`, text: tr('内容深度', 'Depth') }),
       depthSelect
     ]),
     h('div', { className: 'field' }, [
-      h('label', { className: 'small muted', text: '练习题总题量（0 表示不配题）' }),
+      h('label', { className: 'small muted', for: `generate-lang-${courseId}`, text: tr('输出语言', 'Output Language') }),
+      languageSelect
+    ]),
+    h('div', { className: 'field' }, [
+      h('label', {
+        className: 'small muted',
+        for: `generate-practice-${courseId}`,
+        text: isHumanities
+          ? tr('案例分析 / 讨论题总数（0 表示不配题）', 'Case Analysis / Discussion Prompts (0 for none)')
+          : tr('练习题总题量（0 表示不配题）', 'Total Practice Items (0 for none)')
+      }),
       practiceInput,
       practiceHint
     ]),
     h('div', { className: 'field' }, [
-      h('label', { className: 'small muted', text: '补充说明（可选，仅内容偏好）' }),
+      h('label', { className: 'small muted', for: `generate-request-${courseId}`, text: tr('补充说明（可选，仅内容偏好）', 'Additional Preferences (optional)') }),
       textarea
     ]),
     summary,

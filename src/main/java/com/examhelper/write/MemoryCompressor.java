@@ -66,9 +66,11 @@ public final class MemoryCompressor {
             if (formulas.size() < 6 && (line.contains("=") || line.contains("公式"))) {
                 formulas.add(trim(line, 60));
             }
+            String lower = line.toLowerCase(java.util.Locale.ROOT);
             if (traps.size() < 4 && !PURE_TRAP_LABEL.matcher(line).matches()
                     && (line.contains("易错") || line.contains("注意")
-                    || line.contains("陷阱"))) {
+                    || line.contains("陷阱") || lower.contains("pitfall")
+                    || lower.contains("misconception") || lower.contains("caution"))) {
                 traps.add(trim(line, 60));
             }
         }
@@ -91,26 +93,38 @@ public final class MemoryCompressor {
 
     /** 渲染为紧凑文本，供下一章提示词使用；总长受 maxChars 限制。 */
     public static String render(List<SectionMemory> memories, int maxChars) {
+        return render(memories, maxChars, false);
+    }
+
+    /** 双语渲染跨章记忆；english=true 时全部使用英文结构标签，减少英文生成时的中文语境污染。 */
+    public static String render(List<SectionMemory> memories, int maxChars, boolean english) {
         StringBuilder sb = new StringBuilder();
         for (int i = memories.size() - 1; i >= 0; i--) {
             SectionMemory m = memories.get(i);
             StringBuilder block = new StringBuilder();
-            block.append("- ").append(m.chapter()).append("：");
+            block.append("- ").append(m.chapter()).append(english ? ": " : "：");
             if (!m.concepts().isEmpty()) {
-                block.append("概念=").append(String.join("、", limit(m.concepts(), 5))).append("；");
+                block.append(english ? "Concepts=" : "概念=")
+                        .append(String.join(english ? ", " : "、", limit(m.concepts(), 5)))
+                        .append(english ? "; " : "；");
             }
             if (!m.formulas().isEmpty()) {
-                block.append("公式=").append(String.join("；", limit(m.formulas(), 3))).append("；");
+                block.append(english ? "Formulas=" : "公式=")
+                        .append(String.join(english ? "; " : "；", limit(m.formulas(), 3)))
+                        .append(english ? "; " : "；");
             }
             if (!m.traps().isEmpty()) {
-                block.append("易错=").append(String.join("；", limit(m.traps(), 2))).append("；");
+                block.append(english ? "Pitfalls=" : "易错=")
+                        .append(String.join(english ? "; " : "；", limit(m.traps(), 2)))
+                        .append(english ? "; " : "；");
             }
             if (!m.carryForward().isEmpty()) {
-                block.append("衔接=").append(String.join("；", limit(m.carryForward(), 1)));
+                block.append(english ? "Carry-forward=" : "衔接=")
+                        .append(String.join(english ? "; " : "；", limit(m.carryForward(), 1)));
             }
             block.append("\n");
             if (sb.length() + block.length() > maxChars) {
-                sb.insert(0, "（更早章节记忆已压缩）\n");
+                sb.insert(0, english ? "(Earlier chapter memories compressed)\n" : "（更早章节记忆已压缩）\n");
                 break;
             }
             sb.insert(0, block);

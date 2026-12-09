@@ -198,8 +198,8 @@ public class ApiController {
             throw new IllegalArgumentException("课程名称不能为空");
         }
         String type = body.getOrDefault("type", "HARD").toUpperCase(Locale.ROOT);
-        if (!List.of("HARD", "PASS", "LOOKUP").contains(type)) {
-            throw new IllegalArgumentException("课程类型必须是 HARD / PASS / LOOKUP");
+        if (!List.of("HARD", "PASS", "LOOKUP", "HUMANITIES").contains(type)) {
+            throw new IllegalArgumentException("课程类型必须是 HARD / PASS / LOOKUP / HUMANITIES");
         }
         Course course = new Course(Json.id(), name, type, System.currentTimeMillis());
         db.insertCourse(course, authEnabled() ? currentUser.id() : null);
@@ -469,7 +469,14 @@ public class ApiController {
     private static String requestOf(Map<String, Object> body) {
         Object raw = body == null ? null : body.get("request");
         String request = raw == null ? "" : String.valueOf(raw).strip();
-        return request.isEmpty() ? "生成完整复习提纲" : request;
+        if (!request.isEmpty()) {
+            return request;
+        }
+        Object lang = body == null ? null : body.get("language");
+        if (lang instanceof String s && "en".equalsIgnoreCase(s.strip())) {
+            return "Generate comprehensive study guide";
+        }
+        return "生成完整复习提纲";
     }
 
     private static com.examhelper.plan.PlanControls controlsOf(Map<String, Object> body) {
@@ -513,7 +520,21 @@ public class ApiController {
                 throw new ApiException(400, "INVALID_PRACTICE_COUNT", "题量不能为负数");
             }
         }
-        return new com.examhelper.plan.PlanControls(chapters, names, depth, practiceTotal, explicit);
+        String language = null;
+        if (body.containsKey("language") && body.get("language") != null) {
+            if (!(body.get("language") instanceof String text)) {
+                throw new ApiException(400, "INVALID_LANGUAGE", "language 必须是字符串（zh 或 en）");
+            }
+            String trimmed = text.strip().toLowerCase(Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                if (!"zh".equals(trimmed) && !"en".equals(trimmed)) {
+                    throw new ApiException(400, "INVALID_LANGUAGE", "输出语言仅支持 zh 或 en");
+                }
+                language = trimmed;
+            }
+        }
+        return new com.examhelper.plan.PlanControls(chapters, names, depth, practiceTotal, explicit,
+                language);
     }
 
     private static int strictInt(Object item, String code, String message) {

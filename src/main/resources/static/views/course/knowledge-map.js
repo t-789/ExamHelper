@@ -1,4 +1,5 @@
 import { h, replaceChildren } from '../../components/feedback.js';
+import { priorityLabel, tr } from '../../i18n.js';
 import { formatNumber } from '../../model.js';
 
 const PRIORITY_CLASS = { 必会: 'must', 常考: 'often', 了解: 'know', 查表定位: 'lookup' };
@@ -6,7 +7,7 @@ const PRIORITY_CLASS = { 必会: 'must', 常考: 'often', 了解: 'know', 查表
 function nodeTitle(node, index) {
   const raw = node && (node.name ?? node.title ?? node.chapter ?? node.heading
     ?? node.summary ?? node.point);
-  return String(raw ?? '').trim() || `第 ${index + 1} 项`;
+  return String(raw ?? '').trim() || tr(`第 ${index + 1} 项`, `Item ${index + 1}`);
 }
 
 function nodeChildren(node) {
@@ -28,7 +29,7 @@ function renderNode(node, index, depth, source) {
   const children = nodeChildren(node);
   const label = nodeTitle(node, index);
   const tokens = node && (node.estTokens ?? node.tokens);
-  const meta = tokens ? `约 ${formatNumber(tokens)} tokens` : '';
+  const meta = tokens ? tr(`约 ${formatNumber(tokens)} tokens`, `~${formatNumber(tokens)} tokens`) : '';
   if (!children.length) {
     const priority = String(node.priority || '').trim();
     const location = leafMeta(node, source);
@@ -37,7 +38,7 @@ function renderNode(node, index, depth, source) {
       h('div', { className: 'row space-between' }, [
         h('span', { text: label }),
         priority
-          ? h('span', { className: `badge ${PRIORITY_CLASS[priority] || 'know'}`, text: priority })
+          ? h('span', { className: `badge ${PRIORITY_CLASS[priority] || 'know'}`, text: priorityLabel(priority) })
           : null
       ].filter(Boolean)),
       extra ? h('span', { className: 'muted small', text: extra }) : null
@@ -49,7 +50,10 @@ function renderNode(node, index, depth, source) {
     h('details', {}, [
       h('summary', {}, [
         h('span', { text: label }),
-        h('span', { className: 'muted small', text: ` · ${children.length} 项${meta}` })
+        h('span', {
+          className: 'muted small',
+          text: tr(` · ${children.length} 项${meta}`, ` · ${children.length} items${meta ? ` · ${meta}` : ''}`)
+        })
       ]),
       h('ul', {}, children.map((child, childIndex) => renderNode(child, childIndex, depth + 1, nextSource)))
     ])
@@ -62,10 +66,15 @@ export function renderKnowledgeMap(container, ctx, course, options = {}) {
   const tree = map.tree || null;
   const children = [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '知识地图' }),
+      h('h2', { text: tr('知识地图', 'Knowledge Map') }),
       h('span', {
         className: 'muted small',
-        text: map.version ? `v${map.version} · ${map.source || 'RULE'} · ${formatNumber(map.chunkCount)} 片段 · 约 ${formatNumber(map.estTokens)} tokens` : ''
+        text: map.version
+          ? tr(
+            `v${map.version} · ${map.source || 'RULE'} · ${formatNumber(map.chunkCount)} 片段 · 约 ${formatNumber(map.estTokens)} tokens`,
+            `v${map.version} · ${map.source || 'RULE'} · ${formatNumber(map.chunkCount)} chunks · ~${formatNumber(map.estTokens)} tokens`
+          )
+          : ''
       })
     ])
   ];
@@ -79,22 +88,37 @@ export function renderKnowledgeMap(container, ctx, course, options = {}) {
     children.push(h('ul', { className: 'tree' }, flat.map(item => h('li', {}, [
       h('details', {}, [
         h('summary', {}, [
-          h('span', { text: item.name || '未命名章节' }),
-          h('span', { className: 'muted small', text: ` · ${formatNumber(item.chunks)} 片段 · ${formatNumber(item.documents)} 份资料 · 约 ${formatNumber(item.estTokens)} tokens` })
+          h('span', { text: item.name || tr('未命名章节', 'Untitled Chapter') }),
+          h('span', {
+            className: 'muted small',
+            text: tr(
+              ` · ${formatNumber(item.chunks)} 片段 · ${formatNumber(item.documents)} 份资料 · 约 ${formatNumber(item.estTokens)} tokens`,
+              ` · ${formatNumber(item.chunks)} chunks · ${formatNumber(item.documents)} files · ~${formatNumber(item.estTokens)} tokens`
+            )
+          })
         ]),
-        h('div', { className: 'muted small', text: (item.files || []).join('、') || '无来源文件' })
+        h('div', { className: 'muted small', text: (item.files || []).join(tr('、', ', ')) || tr('无来源文件', 'No source files') })
       ])
     ]))));
   } else {
-    children.push(h('p', { className: 'muted small', text: '索引完成后会显示章节、知识点与来源文件。' }));
+    children.push(h('p', {
+      className: 'muted small',
+      text: tr('索引完成后会显示章节、知识点与来源文件。', 'Chapters, key concepts, and source mappings will appear after indexing.')
+    }));
   }
 
   if (flat.length && rootNodes.length) {
     children.push(h('details', { className: 'flat-map' }, [
-      h('summary', { className: 'small', text: '章节概览（平铺）' }),
+      h('summary', { className: 'small', text: tr('章节概览（平铺）', 'Flat Chapter Overview') }),
       h('ul', { className: 'tree' }, flat.map(item => h('li', {}, [
-        h('span', { text: item.name || '未命名章节' }),
-        h('span', { className: 'muted small', text: ` · ${formatNumber(item.chunks)} 片段 · 约 ${formatNumber(item.estTokens)} tokens` })
+        h('span', { text: item.name || tr('未命名章节', 'Untitled Chapter') }),
+        h('span', {
+          className: 'muted small',
+          text: tr(
+            ` · ${formatNumber(item.chunks)} 片段 · 约 ${formatNumber(item.estTokens)} tokens`,
+            ` · ${formatNumber(item.chunks)} chunks · ~${formatNumber(item.estTokens)} tokens`
+          )
+        })
       ])))
     ]));
   }

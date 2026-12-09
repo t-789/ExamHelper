@@ -1,5 +1,6 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { clearPasswordOnly, firstErrorField } from '../../components/errors.js';
+import { tr } from '../../i18n.js';
 import {
   hasErrors,
   shouldKeepAuthDraft,
@@ -77,32 +78,37 @@ export function renderAuthView(ctx, mode) {
   });
 
   const form = h('form', { className: 'auth-form', novalidate: 'novalidate' }, []);
-  form.appendChild(field({ name: 'username', label: '用户名', value: values.username, autocomplete: 'username' }));
+  form.appendChild(field({
+    name: 'username',
+    label: tr('用户名', 'Username'),
+    value: values.username,
+    autocomplete: 'username'
+  }));
   if (mode === 'register') {
     form.appendChild(field({
       name: 'displayName',
-      label: '显示名称',
+      label: tr('显示名称', 'Display Name'),
       value: values.displayName,
       autocomplete: 'nickname',
-      hint: '必填，用于界面展示'
+      hint: tr('必填，用于界面展示', 'Required; shown in the header')
     }));
   }
   form.appendChild(field({
     name: 'password',
-    label: '密码',
+    label: tr('密码', 'Password'),
     type: 'password',
     value: '',
     autocomplete: mode === 'register' ? 'new-password' : 'current-password',
-    hint: mode === 'register' ? '至少 8 位，需包含字母和数字' : ''
+    hint: mode === 'register' ? tr('至少 8 位，需包含字母和数字', 'At least 8 characters with letters and numbers') : ''
   }));
   if (mode === 'register') {
     form.appendChild(field({
       name: 'confirmPassword',
-      label: '确认密码',
+      label: tr('确认密码', 'Confirm Password'),
       type: 'password',
       value: '',
       autocomplete: 'new-password',
-      hint: '请再次输入密码'
+      hint: tr('请再次输入密码', 'Re-enter your password')
     }));
   }
 
@@ -110,7 +116,7 @@ export function renderAuthView(ctx, mode) {
   const submit = h('button', {
     type: 'submit',
     className: 'primary wide',
-    text: mode === 'register' ? '注册并登录' : '登录'
+    text: mode === 'register' ? tr('注册并登录', 'Create Account & Sign In') : tr('登录', 'Sign In')
   });
 
   form.appendChild(errorBox);
@@ -138,7 +144,7 @@ export function renderAuthView(ctx, mode) {
     showFieldErrors(form, {});
     errorBox.hidden = true;
     submit.disabled = true;
-    submit.textContent = mode === 'register' ? '注册中…' : '登录中…';
+    submit.textContent = mode === 'register' ? tr('注册中…', 'Creating account…') : tr('登录中…', 'Signing in…');
     try {
       const body = mode === 'register'
         ? toRegisterPayload(current)
@@ -147,10 +153,10 @@ export function renderAuthView(ctx, mode) {
       const user = response && response.user;
       fields.forEach(name => store.clearDraft(prefix + name));
       store.setSession('authenticated', user);
-      toast(mode === 'register' ? '注册成功' : '登录成功');
+      toast(mode === 'register' ? tr('注册成功', 'Account created') : tr('登录成功', 'Signed in'));
       navigate(user && user.role === 'ADMIN' ? 'admin' : 'home');
     } catch (error) {
-      const message = (error && error.message) || '请求失败，请稍后重试';
+      const message = (error && error.message) || tr('请求失败，请稍后重试', 'Request failed. Please try again.');
       errorBox.textContent = message;
       errorBox.hidden = false;
       const cleared = clearPasswordOnly(current);
@@ -161,7 +167,7 @@ export function renderAuthView(ctx, mode) {
       store.setDraft(prefix + 'password', '');
       store.setDraft(prefix + 'confirmPassword', '');
       submit.disabled = false;
-      submit.textContent = mode === 'register' ? '注册并登录' : '登录';
+      submit.textContent = mode === 'register' ? tr('注册并登录', 'Create Account & Sign In') : tr('登录', 'Sign In');
       if (passwordInput) passwordInput.focus();
     }
   });
@@ -169,23 +175,35 @@ export function renderAuthView(ctx, mode) {
   replaceChildren(host, h('div', { className: 'auth-wrap' }, [
     h('section', { className: 'card auth-card' }, [
       h('h1', { className: 'auth-title', text: 'ExamHelper' }),
-      h('p', { className: 'muted small', text: '上传课程资料，按章生成带原文出处的复习指南。' }),
+      h('p', {
+        className: 'muted small',
+        text: tr(
+          '上传课程资料，按章生成带原文出处的复习指南。',
+          'Upload course slides or readings to generate verifiable, source-grounded study guides chapter by chapter.'
+        )
+      }),
       h('div', { className: 'auth-tabs', role: 'tablist' }, [
         h('button', {
           type: 'button',
           className: mode === 'login' ? 'active' : '',
-          text: '登录',
+          text: tr('登录', 'Sign In'),
           onclick: () => { if (mode !== 'login') navigate('login'); }
         }),
         h('button', {
           type: 'button',
           className: mode === 'register' ? 'active' : '',
-          text: '注册',
+          text: tr('注册', 'Register'),
           onclick: () => { if (mode !== 'register') navigate('register'); }
         })
       ]),
       form,
-      h('p', { className: 'small muted auth-foot', text: '注册后即可上传课程资料并生成复习指南，账号享有每日免费额度。' })
+      h('p', {
+        className: 'small muted auth-foot',
+        text: tr(
+          '注册后即可上传课程资料并生成复习指南，账号享有每日免费额度。',
+          'Sign up to upload personal course materials and generate study guides with a daily token allowance.'
+        )
+      })
     ])
   ]));
   return form;

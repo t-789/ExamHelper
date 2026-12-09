@@ -1,5 +1,6 @@
 import { h, replaceChildren, toast } from '../../components/feedback.js';
 import { friendlyError } from '../../components/errors.js';
+import { tr } from '../../i18n.js';
 import { isZipFileName, projectImportState, formatNumber } from '../../model.js';
 import {
   DEFAULT_CHUNK_SIZE,
@@ -43,10 +44,16 @@ export function renderUpload(container, ctx, course, options = {}) {
   };
 
   const fileInput = h('input', { type: 'file', id: `upload-file-${courseId}`, accept: '.zip,application/zip' });
-  const fileMeta = h('p', { className: 'muted small', text: '选择包含 PPT/PPTX、PDF、DOC、DOCX 资料的 zip 压缩包，系统会自动清洗、去重并保留相对路径。' });
+  const fileMeta = h('p', {
+    className: 'muted small',
+    text: tr(
+      '选择包含 PPT/PPTX、PDF、DOC、DOCX 资料的 zip 压缩包，系统会自动清洗、去重并保留相对路径。',
+      'Select a .zip archive containing course slides or readings (PPT/PPTX, PDF, DOC, DOCX). Files are cleaned, deduplicated, and indexed with relative paths preserved.'
+    )
+  });
   const sessionHost = h('div', { className: 'chunk-session', 'aria-live': 'polite' });
   const progressHost = h('div', { className: 'import-progress', 'aria-live': 'polite' });
-  const chunkButton = h('button', { type: 'button', className: 'primary', text: '上传并解析' });
+  const chunkButton = h('button', { type: 'button', className: 'primary', text: tr('上传并解析', 'Upload & Parse') });
 
   function busy() {
     return store.isPending(lockKey);
@@ -56,7 +63,11 @@ export function renderUpload(container, ctx, course, options = {}) {
     chunkButton.disabled = on || !selectedFile || chunk.selection === undefined || busy();
     fileInput.disabled = on;
     if (on && label) chunkButton.textContent = label;
-    else if (!on) chunkButton.textContent = chunk.failedChunkIndex === null ? '上传并解析' : '重试当前分片';
+    else if (!on) {
+      chunkButton.textContent = chunk.failedChunkIndex === null
+        ? tr('上传并解析', 'Upload & Parse')
+        : tr('重试当前分片', 'Retry Current Chunk');
+    }
   }
 
   function drawChunkProgress() {
@@ -171,8 +182,8 @@ export function renderUpload(container, ctx, course, options = {}) {
     if (state.running) {
       replaceChildren(progressHost, [
         h('div', { className: 'row space-between' }, [
-          h('span', { className: 'small', text: state.phase === 'DISCOVERING' ? '正在扫描资料…' : '服务器导入中' }),
-          h('span', { className: 'muted small', text: state.total > 0 ? `${formatNumber(state.done)} / ${formatNumber(state.total)}` : '处理中' })
+          h('span', { className: 'small', text: state.phase === 'DISCOVERING' ? tr('正在扫描资料…', 'Scanning files…') : tr('服务器导入中', 'Importing on server') }),
+          h('span', { className: 'muted small', text: state.total > 0 ? `${formatNumber(state.done)} / ${formatNumber(state.total)}` : tr('处理中', 'Processing') })
         ]),
         progressBar(state.ratio, state.total === 0),
         state.message ? h('p', { className: 'muted small', text: state.message }) : null
@@ -182,16 +193,16 @@ export function renderUpload(container, ctx, course, options = {}) {
     if (state.failed) {
       replaceChildren(progressHost, [
         h('div', { className: 'notice notice-error', role: 'alert' }, [
-          h('strong', { text: '导入失败' }),
-          h('p', { className: 'notice-message', text: state.message || '请检查压缩包后重试。' })
+          h('strong', { text: tr('导入失败', 'Import Failed') }),
+          h('p', { className: 'notice-message', text: state.message || tr('请检查压缩包后重试。', 'Please verify the zip archive and try again.') })
         ])
       ]);
       return;
     }
     replaceChildren(progressHost, [
       h('div', { className: 'notice notice-success', role: 'status' }, [
-        h('strong', { text: '导入完成' }),
-        h('p', { className: 'notice-message', text: state.message || '资料已更新，可继续建立索引。' })
+        h('strong', { text: tr('导入完成', 'Import Complete') }),
+        h('p', { className: 'notice-message', text: state.message || tr('资料已更新，可继续建立索引。', 'Materials updated. You can now build the course index.') })
       ])
     ]);
   }
@@ -359,17 +370,26 @@ export function renderUpload(container, ctx, course, options = {}) {
 
   replaceChildren(container, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '上传资料' }),
-      h('span', { className: 'muted small', text: '仅接受单个 zip · 多样文件' })
+      h('h2', { text: tr('上传资料', 'Upload Course Materials') }),
+      h('span', { className: 'muted small', text: tr('仅接受单个 zip · 多样文件', 'Single .zip archive · PDF/PPTX/DOCX') })
     ]),
     h('div', { className: 'field' }, [
-      h('label', { className: 'small muted', for: `upload-file-${courseId}`, text: '课程资料压缩包' }),
+      h('label', { className: 'small muted', for: `upload-file-${courseId}`, text: tr('课程资料压缩包', 'Course Archive (.zip)') }),
       fileInput,
       fileMeta
     ]),
     sessionHost,
     h('div', { className: 'row' }, [chunkButton]),
-    progressHost
+    progressHost,
+    h('div', { className: 'ethics-notice', role: 'note' }, [
+      h('strong', { text: tr('学术使用与版权声明', 'Academic Use & Copyright Notice') }),
+      h('span', {
+        text: tr(
+          '上传的课件与笔记仅用于个人学习复习，存储于私有本地数据库，不会进入公共模型训练或对外再分发。请尊重授课教师与教材版权。',
+          'Uploaded slides and readings are stored privately in local SQLite for personal study only—never redistributed or used for public model training. Please respect instructor and publisher copyright.'
+        )
+      })
+    ])
   ]);
   setBusy(false);
 }

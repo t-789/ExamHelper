@@ -1,4 +1,5 @@
 import { h } from './feedback.js';
+import { tr } from '../i18n.js';
 
 let activeDialog = null;
 
@@ -7,10 +8,10 @@ export function hasCancelAction(options = {}) {
 }
 
 export function confirmAction(options = {}) {
-  const title = options.title || '请确认';
+  const title = options.title || tr('请确认', 'Please Confirm');
   const message = options.message || '';
-  const confirmLabel = options.confirmLabel || '确认';
-  const cancelLabel = hasCancelAction(options) ? (options.cancelLabel || '取消') : null;
+  const confirmLabel = options.confirmLabel || tr('确认', 'Confirm');
+  const cancelLabel = hasCancelAction(options) ? (options.cancelLabel || tr('取消', 'Cancel')) : null;
 
   return new Promise(resolve => {
     const previousFocus = document.activeElement;

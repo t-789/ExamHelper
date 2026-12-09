@@ -1,4 +1,5 @@
 import { h } from '../../components/feedback.js';
+import { tr } from '../../i18n.js';
 
 const STORAGE_PREFIX = 'examhelper:mastery:';
 
@@ -65,7 +66,7 @@ function syncTopicVisual(topic, button, done) {
   if (!topic || !button) return;
   topic.classList.toggle('mastered', done);
   button.classList.toggle('done', done);
-  button.textContent = done ? '✓ 已掌握' : '待复习';
+  button.textContent = done ? tr('✓ 已掌握', '✓ Mastered') : tr('待复习', 'To Review');
   button.setAttribute('aria-pressed', done ? 'true' : 'false');
 }
 
@@ -92,7 +93,7 @@ export function decorateGuideTopics(shadow, options = {}) {
     const button = h('button', {
       type: 'button',
       className: 'topic-check',
-      'aria-label': '标记知识点掌握状态'
+      'aria-label': tr('标记知识点掌握状态', 'Toggle topic mastery')
     });
     syncTopicVisual(topic, button, masteredSet.has(idx));
     button.addEventListener('click', event => {
@@ -107,7 +108,7 @@ export function decorateGuideTopics(shadow, options = {}) {
 
     const hint = h('p', {
       className: 'self-test-hint',
-      text: '自测模式：点击卡片显示要点内容'
+      text: tr('自测模式：点击卡片显示要点内容', 'Active Recall: click card to reveal key points')
     });
     if (typeof head.insertAdjacentElement === 'function') {
       head.insertAdjacentElement('afterend', hint);

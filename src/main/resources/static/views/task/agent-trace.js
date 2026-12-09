@@ -1,4 +1,5 @@
 import { h, replaceChildren } from '../../components/feedback.js';
+import { tr } from '../../i18n.js';
 import { formatNumber, projectChapters } from '../../model.js';
 
 function chapterTraceStats(traces) {
@@ -133,34 +134,38 @@ export function buildAgentTraceModel(detail) {
 
   const stages = [
     {
-      name: 'Planner 规划',
-      summary: planChapters.length ? `拆分为 ${planChapters.length} 章` : '等待规划',
+      name: tr('Planner 规划', 'Planner'),
+      summary: planChapters.length
+        ? tr(`拆分为 ${planChapters.length} 章`, `${planChapters.length} chapter(s) planned`)
+        : tr('等待规划', 'Pending'),
       active: planChapters.length > 0
     },
     {
-      name: 'Retriever 检索',
-      summary: totalRetrieved ? `按需精选 ${totalRetrieved} 个片段` : '待检索片段',
+      name: tr('Retriever 检索', 'Retriever'),
+      summary: totalRetrieved
+        ? tr(`按需精选 ${totalRetrieved} 个片段`, `${totalRetrieved} source chunk(s) selected`)
+        : tr('待检索片段', 'Pending'),
       active: totalRetrieved > 0
     },
     {
-      name: 'Writer 生成',
+      name: tr('Writer 生成', 'Writer'),
       summary: traceSummary.writerCalls
-        ? `${traceSummary.writerCalls} 次生成 · ${memoryCount} 章跨章记忆`
-        : `${sections.length} 章已落库`,
+        ? tr(`${traceSummary.writerCalls} 次生成 · ${memoryCount} 章跨章记忆`, `${traceSummary.writerCalls} call(s) · ${memoryCount} chapter memories`)
+        : tr(`${sections.length} 章已落库`, `${sections.length} chapter(s) saved`),
       active: traceSummary.writerCalls > 0 || sections.length > 0
     },
     {
-      name: 'Reviewer 复核',
+      name: tr('Reviewer 复核', 'Reviewer'),
       summary: traceSummary.reviewerCalls
-        ? `${traceSummary.reviewerCalls} 次复核${totalRewrites ? ` · 重写 ${totalRewrites} 次` : ''}`
-        : '规则校验 / 按需复核',
+        ? tr(`${traceSummary.reviewerCalls} 次复核${totalRewrites ? ` · 重写 ${totalRewrites} 次` : ''}`, `${traceSummary.reviewerCalls} review(s)${totalRewrites ? ` · ${totalRewrites} rewrite(s)` : ''}`)
+        : tr('规则校验 / 按需复核', 'Rule Checks (R1–R6) / On-Demand Review'),
       active: traceSummary.reviewerCalls > 0 || sections.length > 0
     },
     {
-      name: 'Assembler 拼装',
+      name: tr('Assembler 拼装', 'Assembler'),
       summary: sections.length
-        ? `已组装 ${sections.length} 章${practices.length ? ` · ${practices.length} 题` : ''}`
-        : '等待章节落库',
+        ? tr(`已组装 ${sections.length} 章${practices.length ? ` · ${practices.length} 题` : ''}`, `${sections.length} chapter(s) assembled${practices.length ? ` · ${practices.length} item(s)` : ''}`)
+        : tr('等待章节落库', 'Waiting for chapters'),
       active: sections.length > 0
     }
   ];
@@ -184,19 +189,19 @@ function formatLatency(ms) {
 export function renderAgentTrace(container, detail, openPanels = null) {
   const model = buildAgentTraceModel(detail);
   const header = h('div', { className: 'row space-between' }, [
-    h('h2', { text: '多 Agent 协作轨迹' }),
+    h('h2', { text: tr('多 Agent 协作轨迹', 'Multi-Agent Pipeline Trace') }),
     h('span', {
       className: 'muted small',
       text: model.totalCalls
-        ? `共 ${model.chapters.length} 章 · ${model.totalCalls} 次模型调用`
-        : `${model.chapters.length} 章流水线`
+        ? tr(`共 ${model.chapters.length} 章 · ${model.totalCalls} 次模型调用`, `${model.chapters.length} chapters · ${model.totalCalls} LLM call(s)`)
+        : tr(`${model.chapters.length} 章流水线`, `${model.chapters.length}-chapter pipeline`)
     })
   ]);
 
   if (!model.hasData) {
     replaceChildren(container, [
       header,
-      h('p', { className: 'muted small', text: '任务开始规划后，会在此展示各 Agent 协同执行轨迹。' })
+      h('p', { className: 'muted small', text: tr('任务开始规划后，会在此展示各 Agent 协同执行轨迹。', 'Multi-agent execution traces will appear once planning begins.') })
     ]);
     return;
   }
@@ -210,17 +215,23 @@ export function renderAgentTrace(container, detail, openPanels = null) {
 
   const rows = model.chapters.map(item => h('tr', {}, [
     h('td', { text: `${item.idx + 1}. ${item.chapter}` }),
-    h('td', { text: item.retrievedChunks ? `${item.retrievedChunks} 片段` : '—' }),
+    h('td', { text: item.retrievedChunks ? tr(`${item.retrievedChunks} 片段`, `${item.retrievedChunks} chunks`) : '—' }),
     h('td', {
       text: item.writerCalls
-        ? `${item.writerCalls} 次${item.rewriteCount ? `（含重写 ${item.rewriteCount}）` : ''}`
+        ? tr(
+          `${item.writerCalls} 次${item.rewriteCount ? `（含重写 ${item.rewriteCount}）` : ''}`,
+          `${item.writerCalls} call(s)${item.rewriteCount ? ` (${item.rewriteCount} rewrite)` : ''}`
+        )
         : item.label
     }),
-    h('td', { text: item.memoryChars ? `${formatNumber(item.memoryChars)} 字` : '—' }),
-    h('td', { text: item.reviewerCalls ? `${item.reviewerCalls} 次复核` : '规则校验' }),
+    h('td', { text: item.memoryChars ? tr(`${formatNumber(item.memoryChars)} 字`, `${formatNumber(item.memoryChars)} chars`) : '—' }),
+    h('td', { text: item.reviewerCalls ? tr(`${item.reviewerCalls} 次复核`, `${item.reviewerCalls} review(s)`) : tr('规则校验', 'Rule Check') }),
     h('td', {
       text: item.writerTokens
-        ? `${formatNumber(item.writerTokens)}${item.cacheHitTokens ? `（缓存 ${formatNumber(item.cacheHitTokens)}）` : ''}`
+        ? tr(
+          `${formatNumber(item.writerTokens)}${item.cacheHitTokens ? `（缓存 ${formatNumber(item.cacheHitTokens)}）` : ''}`,
+          `${formatNumber(item.writerTokens)}${item.cacheHitTokens ? ` (cache ${formatNumber(item.cacheHitTokens)})` : ''}`
+        )
         : '—'
     }),
     h('td', { text: formatLatency(item.latencyMs) })
@@ -235,19 +246,22 @@ export function renderAgentTrace(container, detail, openPanels = null) {
   }, [
     h('summary', {
       className: 'small',
-      text: `查看按章多 Agent 协作明细（检索 ${model.totalRetrieved} 片段 · 模型调用 ${model.totalCalls} 次）`
+      text: tr(
+        `查看按章多 Agent 协作明细（检索 ${model.totalRetrieved} 片段 · 模型调用 ${model.totalCalls} 次）`,
+        `Inspect per-chapter agent trace (${model.totalRetrieved} retrieved chunks · ${model.totalCalls} LLM calls)`
+      )
     }),
     h('div', { className: 'table-wrap' }, [
       h('table', { className: 'agent-trace-table' }, [
         h('thead', {}, [
           h('tr', {}, [
-            h('th', { text: '章节' }),
-            h('th', { text: 'Retriever 片段' }),
-            h('th', { text: 'Writer 生成' }),
+            h('th', { text: tr('章节', 'Chapter') }),
+            h('th', { text: tr('Retriever 片段', 'Retrieved Chunks') }),
+            h('th', { text: tr('Writer 生成', 'Writer') }),
             h('th', { text: 'section_memory' }),
-            h('th', { text: 'Reviewer 复核' }),
-            h('th', { text: 'Token 消耗' }),
-            h('th', { text: '耗时' })
+            h('th', { text: tr('Reviewer 复核', 'Reviewer') }),
+            h('th', { text: tr('Token 消耗', 'Tokens') }),
+            h('th', { text: tr('耗时', 'Latency') })
           ])
         ]),
         h('tbody', {}, rows)

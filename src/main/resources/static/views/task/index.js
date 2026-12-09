@@ -1,6 +1,7 @@
 import { h, replaceChildren, showError, showLoading, toast } from '../../components/feedback.js';
 import { friendlyError } from '../../components/errors.js';
 import { confirmAction } from '../../components/confirm-dialog.js';
+import { tr } from '../../i18n.js';
 import {
   computeTokenTotals,
   formatDateTime,
@@ -19,23 +20,23 @@ function tokenSummary(detail) {
   const totals = computeTokenTotals(detail.tokens || {});
 
   return h('div', { className: 'card token-compact' }, [
-    h('h2', { text: '本次 token 用量' }),
+    h('h2', { text: tr('本次 token 用量', 'Current Token Usage') }),
     h('div', { className: 'stats' }, [
       h('div', { className: 'stat' }, [
         h('div', { className: 'num', text: formatNumber(totals.input) }),
-        h('div', { className: 'label', text: '输入 tokens' })
+        h('div', { className: 'label', text: tr('输入 tokens', 'Prompt Tokens') })
       ]),
       h('div', { className: 'stat' }, [
         h('div', { className: 'num', text: formatNumber(totals.cacheHit) }),
-        h('div', { className: 'label', text: '缓存命中 tokens' })
+        h('div', { className: 'label', text: tr('缓存命中 tokens', 'Cache Hit Tokens') })
       ]),
       h('div', { className: 'stat' }, [
         h('div', { className: 'num', text: formatNumber(totals.output) }),
-        h('div', { className: 'label', text: '输出 tokens' })
+        h('div', { className: 'label', text: tr('输出 tokens', 'Completion Tokens') })
       ]),
       h('div', { className: 'stat' }, [
         h('div', { className: 'num', text: formatNumber(totals.total) }),
-        h('div', { className: 'label', text: '总消耗（输入+输出）' })
+        h('div', { className: 'label', text: tr('总消耗（输入+输出）', 'Total Tokens') })
       ])
     ])
   ]);
@@ -50,7 +51,7 @@ function header(detail, ctx, view, onCancel, onRetry) {
   if (canRetryTask(state)) {
     actions.push(h('button', {
       type: 'button', className: 'primary',
-      text: view.retrying ? '正在继续…' : '继续生成',
+      text: view.retrying ? tr('正在继续…', 'Resuming…') : tr('继续生成', 'Resume Generation'),
       disabled: !!view.retrying,
       onclick: onRetry
     }));
@@ -59,7 +60,7 @@ function header(detail, ctx, view, onCancel, onRetry) {
     actions.push(h('a', {
       className: 'button-link primary',
       href: `#/tasks/${encodeURIComponent(task.id)}/guide`,
-      text: '预览指南'
+      text: tr('预览指南', 'Open Study Guide')
     }));
   }
   if (canCancelTask(state)) {
@@ -74,13 +75,16 @@ function header(detail, ctx, view, onCancel, onRetry) {
   return h('div', { className: 'page-head' }, [
     h('div', {}, [
       h('div', { className: 'row' }, [
-        h('a', { className: 'small', href: `#/courses/${encodeURIComponent(task.courseId)}`, text: '← 返回课程' }),
+        h('a', { className: 'small', href: `#/courses/${encodeURIComponent(task.courseId)}`, text: tr('← 返回课程', '← Back to Course') }),
         taskStatusBadge(state)
       ]),
-      h('h1', { text: task.request || '复习指南' }),
+      h('h1', { text: task.request || tr('复习指南', 'Study Guide') }),
       h('p', {
         className: 'muted small',
-        text: `创建于 ${formatDateTime(task.createdAt)}${task.finishedAt ? ` · 完成于 ${formatDateTime(task.finishedAt)}` : ''}`
+        text: tr(
+          `创建于 ${formatDateTime(task.createdAt)}${task.finishedAt ? ` · 完成于 ${formatDateTime(task.finishedAt)}` : ''}`,
+          `Created ${formatDateTime(task.createdAt)}${task.finishedAt ? ` · Finished ${formatDateTime(task.finishedAt)}` : ''}`
+        )
       })
     ]),
     h('div', { className: 'row' }, actions)
@@ -90,13 +94,13 @@ function header(detail, ctx, view, onCancel, onRetry) {
 export async function renderTask(ctx) {
   const { host, api, route, polling } = ctx;
   const taskId = route.params.id;
-  showLoading(host, '正在加载任务…');
+  showLoading(host, tr('正在加载任务…', 'Loading task…'));
 
   let detail;
   try {
     detail = await api.get(`/api/tasks/${encodeURIComponent(taskId)}`);
   } catch (error) {
-    const info = friendlyError(error, { title: '任务加载失败' });
+    const info = friendlyError(error, { title: tr('任务加载失败', 'Failed to load task') });
     showError(host, error, {
       title: info.title,
       hint: info.detail || info.message,
@@ -299,25 +303,27 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories, openPa
 
   if (task.status === 'FAILED' && sections.length > 0) {
     children.push(h('div', { className: 'notice notice-warn', role: 'status' }, [
-      h('strong', { text: '任务中途失败，已完成章节仍可阅读' }),
+      h('strong', { text: tr('任务中途失败，已完成章节仍可阅读', 'Task interrupted; completed chapters remain readable') }),
       h('p', {
         className: 'notice-message',
-        text: `已完成 ${sections.length} 章；点击“继续生成”可从未完成章节接着生成，已完成内容和已消耗 token 均保留。`
-          + (task.error ? `原因：${task.error}` : '')
+        text: tr(
+          `已完成 ${sections.length} 章；点击“继续生成”可从未完成章节接着生成，已完成内容和已消耗 token 均保留。${task.error ? `原因：${task.error}` : ''}`,
+          `${sections.length} chapter(s) completed. Click "Resume Generation" to continue remaining chapters.${task.error ? ` Reason: ${task.error}` : ''}`
+        )
       })
     ]));
   }
 
   if (view.stopping && shouldShowSoftTimeout({ stopping: true, requestedAt: view.requestedAt })) {
     children.push(h('div', { className: 'notice notice-info', role: 'status' }, [
-      h('strong', { text: '已受理，等待当前章节完成' }),
-      h('p', { className: 'notice-message', text: '当前章节完成后会自动停止，已生成内容会保留。' })
+      h('strong', { text: tr('已受理，等待当前章节完成', 'Stop requested; waiting for current chapter') }),
+      h('p', { className: 'notice-message', text: tr('当前章节完成后会自动停止，已生成内容会保留。', 'Generation will stop after the active chapter finishes; completed chapters are kept.') })
     ]));
   }
 
   if (warnings.length) {
     children.push(h('div', { className: 'notice notice-warn' }, [
-      h('strong', { text: '计划提示' }),
+      h('strong', { text: tr('计划提示', 'Plan Notices') }),
       h('ul', { className: 'chapter-list' }, warnings.map(message => h('li', { text: String(message) })))
     ]));
   }
@@ -335,17 +341,19 @@ function renderDetail(ctx, detail, view, onCancel, onRetry, openMemories, openPa
 
   children.push(h('section', { className: 'card' }, [
     h('div', { className: 'row space-between' }, [
-      h('h2', { text: '指南' }),
+      h('h2', { text: tr('指南', 'Study Guide') }),
       canOpenGuide
-        ? h('a', { className: 'small', href: `#/tasks/${encodeURIComponent(task.id)}/guide`, text: '打开指南工作区 →' })
+        ? h('a', { className: 'small', href: `#/tasks/${encodeURIComponent(task.id)}/guide`, text: tr('打开指南工作区 →', 'Open Guide Workspace →') })
         : h('span', {
             className: 'muted small',
-            text: sections.length === 0 ? '任务未生成可交付章节' : '已完成章节可阅读'
+            text: sections.length === 0
+              ? tr('任务未生成可交付章节', 'No completed chapters yet')
+              : tr('已完成章节可阅读', 'Completed chapters ready')
           })
     ]),
     canOpenGuide
-      ? h('p', { className: 'muted small', text: '在线预览指南、点击出处核对原文，或下载自包含 HTML 离线使用。' })
-      : h('p', { className: 'muted small', text: '任务结束后，这里会开放预览与下载入口。' })
+      ? h('p', { className: 'muted small', text: tr('在线预览指南、点击出处核对原文，或下载自包含 HTML 离线使用。', 'Preview online, inspect clickable source citations, or download a standalone offline HTML guide.') })
+      : h('p', { className: 'muted small', text: tr('任务结束后，这里会开放预览与下载入口。', 'Preview and download links will unlock once chapters are generated.') })
   ]));
 
   replaceChildren(host, children);

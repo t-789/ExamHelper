@@ -1,5 +1,6 @@
 import { h, replaceChildren } from './feedback.js';
 import { chartTable } from '../charts.js';
+import { tr } from '../i18n.js';
 import {
   computeTokenTotals,
   formatNumber,
@@ -72,52 +73,55 @@ export function renderTokenDashboard(container, options = {}) {
     const view = tokenViewState(data, basis);
     const children = [
       h('div', { className: 'row space-between' }, [
-        h('h2', { text: scope === 'course' ? '课程 token 看板' : 'token 看板' })
+        h('h2', { text: scope === 'course' ? tr('课程 token 看板', 'Course Token Dashboard') : tr('token 看板', 'Token Efficiency Dashboard') })
       ])
     ];
 
     if (error) {
       children.push(h('div', { className: 'notice notice-error', role: 'alert' }, [
-        h('strong', { text: '看板加载失败' }),
-        h('p', { className: 'notice-message', text: error.message || '请稍后重试。' })
+        h('strong', { text: tr('看板加载失败', 'Failed to load dashboard') }),
+        h('p', { className: 'notice-message', text: error.message || tr('请稍后重试。', 'Please try again later.') })
       ]));
       replaceChildren(host, children);
       return;
     }
 
     if (!view.hasData) {
-      children.push(h('p', { className: 'muted small', text: '暂无 token 用量，尚未记录到模型调用。' }));
+      children.push(h('p', { className: 'muted small', text: tr('暂无 token 用量，尚未记录到模型调用。', 'No token usage recorded yet.') }));
     }
 
     children.push(h('div', { className: 'stats' }, [
-      stat(formatNumber(view.input), '输入 tokens'),
-      stat(formatNumber(view.cacheHit), '缓存命中 tokens'),
-      stat(formatNumber(view.output), '输出 tokens'),
-      stat(formatNumber(view.total), '总消耗（输入+输出）'),
-      stat(formatNumber(view.calls), '调用次数'),
-      stat(view.cacheRate === null ? '—' : formatPercent(view.cacheRate), '缓存命中率')
+      stat(formatNumber(view.input), tr('输入 tokens', 'Prompt Tokens')),
+      stat(formatNumber(view.cacheHit), tr('缓存命中 tokens', 'Cache Hit Tokens')),
+      stat(formatNumber(view.output), tr('输出 tokens', 'Completion Tokens')),
+      stat(formatNumber(view.total), tr('总消耗（输入+输出）', 'Total Tokens')),
+      stat(formatNumber(view.calls), tr('调用次数', 'LLM Calls')),
+      stat(view.cacheRate === null ? '—' : formatPercent(view.cacheRate), tr('缓存命中率', 'Cache Hit Rate'))
     ]));
 
     if (scope === 'course') {
       children.push(h('p', {
         className: 'muted small',
-        text: `索引 ${formatNumber(view.indexTokens)} tokens · 任务 ${formatNumber(view.taskTokens)} tokens`
+        text: tr(
+          `索引 ${formatNumber(view.indexTokens)} tokens · 任务 ${formatNumber(view.taskTokens)} tokens`,
+          `Indexing ${formatNumber(view.indexTokens)} tokens · Generation ${formatNumber(view.taskTokens)} tokens`
+        )
       }));
     }
 
 
     if (view.byChapter.length) {
-      children.push(h('h3', { text: '按章节' }));
-      children.push(chartTable(view.byChapter, { labelHeader: '章节' }));
+      children.push(h('h3', { text: tr('按章节', 'By Chapter') }));
+      children.push(chartTable(view.byChapter, { labelHeader: tr('章节', 'Chapter') }));
     }
 
     if (view.byAgent.length) {
-      children.push(h('h3', { text: '按 Agent' }));
+      children.push(h('h3', { text: tr('按 Agent', 'By Agent') }));
       children.push(chartTable(view.byAgent, { labelHeader: 'Agent' }));
     }
 
     if (!view.byChapter.length && !view.byAgent.length) {
-      children.push(h('p', { className: 'muted small', text: '暂无分组数据。' }));
+      children.push(h('p', { className: 'muted small', text: tr('暂无分组数据。', 'No breakdown data available.') }));
     }
 
     replaceChildren(host, children);
@@ -132,7 +136,7 @@ export function renderTokenDashboard(container, options = {}) {
 
   async function load() {
     const current = ++generation;
-    replaceChildren(host, h('p', { className: 'muted small', text: '正在加载 token 看板…' }));
+    replaceChildren(host, h('p', { className: 'muted small', text: tr('正在加载 token 看板…', 'Loading token dashboard…') }));
     try {
       const data = await api.get(endpoint());
       if (current !== generation) return;
