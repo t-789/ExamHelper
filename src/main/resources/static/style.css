@@ -516,6 +516,7 @@ button.wide { width: 100%; }
   max-width: 100%;
   margin: 6px 0 0;
   color: var(--muted);
+  line-height: 1.65;
 }
 .memory-structured {
   display: grid;
@@ -533,13 +534,13 @@ button.wide { width: 100%; }
 .memory-list {
   margin: 0;
   padding-left: 18px;
-  font-size: .84rem;
+  font-size: .86rem;
   color: var(--muted);
   display: grid;
-  gap: 3px;
+  gap: 6px;
   min-width: 0;
 }
-.memory-list li { overflow-wrap: anywhere; word-break: break-word; }
+.memory-list li { overflow-wrap: anywhere; word-break: break-word; line-height: 1.75; }
 .memory-tags { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .memory-tag {
   display: inline-block;
@@ -551,6 +552,22 @@ button.wide { width: 100%; }
   color: #334155;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.chapter-memory mjx-container {
+  color: var(--text);
+  font-size: 1.02em;
+}
+.chapter-memory mjx-container[display="true"] {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 6px 0;
+  padding: 6px 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  text-align: left;
 }
 
 .task-list { display: grid; gap: 8px; }

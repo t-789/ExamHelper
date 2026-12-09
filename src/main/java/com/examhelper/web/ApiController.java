@@ -31,6 +31,7 @@ import com.examhelper.web.dto.DocumentView;
 import com.examhelper.web.dto.IndexStartResponse;
 import com.examhelper.web.dto.IndexStatusResponse;
 import com.examhelper.web.dto.TaskCancelResponse;
+import com.examhelper.write.MemoryCompressor;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -629,7 +630,7 @@ public class ApiController {
                 "chapter", s.chapter(),
                 "inputTokens", s.inputTokens(),
                 "outputTokens", s.outputTokens(),
-                "memory", s.memory() == null ? "" : s.memory()
+                "memory", MemoryCompressor.repairDisplayMemory(s.chapter(), s.html(), s.memory())
         )).toList());
         resp.put("traces", db.listTraces(id));
         resp.put("tokens", db.totalTokens(id));

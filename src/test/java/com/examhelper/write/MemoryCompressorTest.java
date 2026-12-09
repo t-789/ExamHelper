@@ -78,4 +78,70 @@ class MemoryCompressorTest {
         assertEquals(List.of("易错点：互斥不等于独立"), memory.traps());
         assertEquals(List.of("S1", "S2"), memory.citations());
     }
+
+    @Test
+    void preservesMultilineMathDecodesEntitiesAndAvoidsCuttingInsideFormula() {
+        String html = """
+                <h3>分布函数 &amp; 性质</h3>
+                <div class="math-block">\\[
+                E(X)=\\sum_k x_k p_k
+                \\]</div>
+                <p>区间概率：\\(P(a&lt;X\\le b)=F(b)-F(a)\\)</p>
+                <p>电阻串联：\\(R=\\sum R_k\\)，分压 \\(u_k=\\frac{R_k}{R}U\\)；两电阻分压 \\(u_1=\\frac{R_1}{R_1+R_2}U\\)，总电阻增大。</p>
+                <p>注意：\\(q_1q_2<0\\) 时相吸，\\(r<R\\) 时球内场强为零。</p>
+                """;
+        MemoryCompressor.SectionMemory memory = MemoryCompressor.compress(
+                "第二章", html, "掌握公式 \\(F(x)=P(X\\le x)\\) 及性质。", List.of("S1"));
+
+        assertEquals(List.of("分布函数 & 性质"), memory.concepts());
+        assertEquals(3, memory.formulas().size(), "应提取多行块级公式、实体公式与长行公式：" + memory.formulas());
+        assertEquals("\\[ E(X)=\\sum_k x_k p_k \\]", memory.formulas().get(0));
+        assertEquals("区间概率：\\(P(a<X\\le b)=F(b)-F(a)\\)", memory.formulas().get(1));
+        String longFormula = memory.formulas().get(2);
+        assertTrue(longFormula.contains("\\(u_1=\\frac{R_1}{R_1+R_2}U\\)"),
+                "不得从公式中间截断：" + longFormula);
+        assertEquals(-1, MemoryCompressor.findUnclosedMathStart(longFormula), "公式定界符必须完整闭合：" + longFormula);
+        assertEquals(List.of("注意：\\(q_1q_2<0\\) 时相吸，\\(r<R\\) 时球内场强为零。"), memory.traps());
+    }
+
+    @Test
+    void repairsCorruptedHistoricalMemoryFromSectionHtmlWhileKeepingCarryForward() {
+        String html = """
+                <h3>1. 电阻串联与分压</h3>
+                <div class="math-block">\\[
+                E(X)=\\sum_k x_k p_k
+                \\]</div>
+                <p>电阻串联：\\(R=\\sum R_k\\)，分压 \\(u_k=\\frac{R_k}{R}U\\)；两电阻分压 \\(u_1=\\frac{R_1}{R_1+R_2}U\\)。</p>
+                <p>区间概率：\\(P(a&lt;X\\le b)=F(b)-F(a)\\)</p>
+                """;
+        MemoryCompressor.SectionMemory corrupted = new MemoryCompressor.SectionMemory(
+                "第二章",
+                List.of("1. 电阻串联与分压"),
+                List.of("E(X)=\\sum_k x_k p_k", "电阻串联：\\(R=\\sum R_k\\)，两电阻分压 \\(u_1=\\f…", "P(a&lt;X\\le b)=F(b)-F(a)"),
+                List.of(),
+                List.of(),
+                List.of("保留原有跨章衔接，含公式 \\(R=\\sum R_k\\) 及半截尾巴 \\(u_1=\\f…"),
+                List.of("S1", "S2")
+        );
+
+        String repairedJson = MemoryCompressor.repairDisplayMemory("第二章", html, corrupted.toJson());
+        MemoryCompressor.SectionMemory repaired = com.examhelper.util.Json.read(
+                repairedJson, MemoryCompressor.SectionMemory.class);
+
+        assertEquals(List.of("S1", "S2"), repaired.citations());
+        assertEquals(3, repaired.formulas().size());
+        assertEquals("\\[ E(X)=\\sum_k x_k p_k \\]", repaired.formulas().get(0));
+        assertTrue(repaired.formulas().get(1).contains("\\(u_1=\\frac{R_1}{R_1+R_2}U\\)"));
+        assertEquals("区间概率：\\(P(a<X\\le b)=F(b)-F(a)\\)", repaired.formulas().get(2));
+        for (String formula : repaired.formulas()) {
+            assertEquals(-1, MemoryCompressor.findUnclosedMathStart(formula), "修复后不得残留未闭合公式：" + formula);
+        }
+        assertEquals(List.of("保留原有跨章衔接，含公式 \\(R=\\sum R_k\\) 及半截尾巴…"), repaired.carryForward());
+
+        // 正常摘要原样透传不改写
+        String cleanJson = new MemoryCompressor.SectionMemory(
+                "第一章", List.of("概念"), List.of("公式 \\(E=mc^2\\)"), List.of(), List.of(),
+                List.of("衔接"), List.of("S1")).toJson();
+        assertEquals(cleanJson, MemoryCompressor.repairDisplayMemory("第一章", html, cleanJson));
+    }
 }
